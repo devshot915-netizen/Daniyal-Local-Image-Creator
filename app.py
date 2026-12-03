@@ -368,7 +368,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config = ConfigStore()
         self.history = HistoryStore()
+        self.model_profiles = migrate_model_profiles(self.config)
         self.language = self.config.get("language", "fa")
+        self.prompt_worker: PromptEnhancerWorker | None = None
+        self.ollama_import_worker: OllamaImportWorker | None = None
+        self.ollama_test_worker: OllamaTestWorker | None = None
         self.queue: deque[dict[str, Any]] = deque()
         self.current_job: dict[str, Any] | None = None
         self.stop_requested = False
@@ -496,7 +500,13 @@ class MainWindow(QMainWindow):
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(17, 16, 17, 16)
         left_layout.setSpacing(9)
-        left_layout.addWidget(self.label("prompt", "section"))
+        prompt_header = QHBoxLayout()
+        prompt_header.addWidget(self.label("prompt", "section"))
+        prompt_header.addStretch(1)
+        self.enhance_prompt_btn = self.button("enhance_prompt")
+        self.enhance_prompt_btn.clicked.connect(self.enhance_prompt)
+        prompt_header.addWidget(self.enhance_prompt_btn)
+        left_layout.addLayout(prompt_header)
         self.prompt_edit = QPlainTextEdit()
         self.prompt_edit.setPlaceholderText(self.t("prompt_hint"))
         self.prompt_edit.setMinimumHeight(125)
@@ -509,6 +519,12 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self.negative_edit)
         left_layout.addSpacing(2)
         left_layout.addWidget(self.label("generation_settings", "section"))
+        model_row = QHBoxLayout()
+        model_row.addWidget(self.label("model_select", "muted"))
+        self.image_model_combo = QComboBox()
+        self.image_model_combo.setMinimumHeight(38)
+        model_row.addWidget(self.image_model_combo, 1)
+        left_layout.addLayout(model_row)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
@@ -637,37 +653,354 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
         layout.addWidget(self.label("models_title", "heading"))
-        sub = self.label("models_subtitle", "subheading")
-        sub.setWordWrap(True)
-        layout.addWidget(sub)
-        panel = QFrame()
-        panel.setObjectName("panel")
-        form = QVBoxLayout(panel)
-        form.setContentsMargins(18, 18, 18, 18)
-        form.setSpacing(13)
-        self.engine_row = self.add_path_row(form, "engine", "engine_path", "Executables (*.exe);;All files (*.*)")
-        self.diffusion_row = self.add_path_row(form, "diffusion", "diffusion_path", "GGUF model (*.gguf);;All files (*.*)")
-        self.text_encoder_row = self.add_path_row(form, "text_encoder", "text_encoder_path", "GGUF model (*.gguf);;All files (*.*)")
-        self.vae_row = self.add_path_row(form, "vae", "vae_path", "Safetensors (*.safetensors *.sft);;All files (*.*)")
-        buttons = QHBoxLayout()
-        check_btn = self.button("check_models", "primary")
-        check_btn.clicked.connect(self.refresh_model_status)
+        subtitle = self.label("models_subtitle", "subheading")
+        subtitle.setWordWrap(True)
+        layout.addWidget(subtitle)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 6, 0)
+        content_layout.setSpacing(12)
+
+        engine_panel = QFrame()
+        engine_panel.setObjectName("panel")
+        engine_layout = QVBoxLayout(engine_panel)
+        engine_layout.setContentsMargins(16, 14, 16, 14)
+        engine_layout.setSpacing(8)
+        self.engine_row = self.add_path_row(
+            engine_layout, "engine", "engine_path",
+            "Executables (*.exe);;All files (*.*)"
+        )
+        engine_buttons = QHBoxLayout()
         download_btn = self.button("engine_download")
         download_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
-        buttons.addWidget(check_btn)
-        buttons.addWidget(download_btn)
-        buttons.addStretch(1)
-        form.addLayout(buttons)
-        self.model_status_label = QLabel()
-        self.model_status_label.setWordWrap(True)
-        self.model_status_label.setObjectName("muted")
-        form.addWidget(self.model_status_label)
-        note = self.label("model_download_note", "muted")
+        engine_buttons.addWidget(download_btn)
+        engine_buttons.addStretch(1)
+        engine_layout.addLayout(engine_buttons)
+        content_layout.addWidget(engine_panel)
+
+        registry_panel = QFrame()
+        registry_panel.setObjectName("panel")
+        registry_layout = QVBoxLayout(registry_panel)
+        registry_layout.setContentsMargins(16, 14, 16, 14)
+        registry_layout.setSpacing(9)
+        registry_layout.addWidget(self.label("model_registry", "section"))
+        self.model_list = QListWidget()
+        self.model_list.setMinimumHeight(155)
+        self.model_list.currentRowChanged.connect(self.update_model_details)
+        registry_layout.addWidget(self.model_list)
+        model_actions = QHBoxLayout()
+        add_btn = self.button("add_model", "primary")
+        add_btn.clicked.connect(self.add_model_profile)
+        edit_btn = self.button("edit_model")
+        edit_btn.clicked.connect(self.edit_model_profile)
+        remove_btn = self.button("remove_model", "danger")
+        remove_btn.clicked.connect(self.remove_model_profile)
+        default_btn = self.button("set_default")
+        default_btn.clicked.connect(self.set_default_model)
+        for btn in (add_btn, edit_btn, remove_btn, default_btn):
+            model_actions.addWidget(btn)
+        registry_layout.addLayout(model_actions)
+        self.model_detail_label = QLabel()
+        self.model_detail_label.setObjectName("muted")
+        self.model_detail_label.setWordWrap(True)
+        registry_layout.addWidget(self.model_detail_label)
+        content_layout.addWidget(registry_panel)
+
+        assistant_panel = QFrame()
+        assistant_panel.setObjectName("panel")
+        assistant_layout = QVBoxLayout(assistant_panel)
+        assistant_layout.setContentsMargins(16, 14, 16, 14)
+        assistant_layout.setSpacing(8)
+        assistant_layout.addWidget(self.label("prompt_assistant", "section"))
+        note = self.label("prompt_assistant_note", "muted")
         note.setWordWrap(True)
-        form.addWidget(note)
-        layout.addWidget(panel)
-        layout.addStretch(1)
+        assistant_layout.addWidget(note)
+
+        assistant_form = QFormLayout()
+        self.ollama_url_edit = QLineEdit(str(self.config.get("ollama_url", "http://127.0.0.1:11434")))
+        self.ollama_url_edit.textChanged.connect(lambda value: self.config.set("ollama_url", value.strip()))
+        assistant_form.addRow(self.t("ollama_url"), self.ollama_url_edit)
+
+        self.ollama_model_edit = QLineEdit(str(self.config.get("ollama_prompt_model", "local-image-helper")))
+        self.ollama_model_edit.textChanged.connect(lambda value: self.config.set("ollama_prompt_model", value.strip()))
+        assistant_form.addRow(self.t("ollama_model"), self.ollama_model_edit)
+
+        qwen_holder = QWidget()
+        qwen_row = QHBoxLayout(qwen_holder)
+        qwen_row.setContentsMargins(0, 0, 0, 0)
+        self.ollama_qwen_path_edit = QLineEdit(str(self.config.get("ollama_qwen_path", self.first_qwen_path())))
+        self.ollama_qwen_path_edit.textChanged.connect(lambda value: self.config.set("ollama_qwen_path", value.strip()))
+        qwen_browse = self.button("browse")
+        qwen_browse.clicked.connect(self.pick_ollama_qwen_file)
+        qwen_row.addWidget(self.ollama_qwen_path_edit, 1)
+        qwen_row.addWidget(qwen_browse)
+        assistant_form.addRow(self.t("qwen_model_file"), qwen_holder)
+        assistant_layout.addLayout(assistant_form)
+
+        assistant_actions = QHBoxLayout()
+        self.ollama_import_btn = self.button("import_qwen", "primary")
+        self.ollama_import_btn.clicked.connect(self.import_qwen_to_ollama)
+        self.ollama_test_btn = self.button("test_ollama")
+        self.ollama_test_btn.clicked.connect(self.test_ollama_connection)
+        assistant_actions.addWidget(self.ollama_import_btn)
+        assistant_actions.addWidget(self.ollama_test_btn)
+        assistant_actions.addStretch(1)
+        assistant_layout.addLayout(assistant_actions)
+        self.ollama_status_label = QLabel()
+        self.ollama_status_label.setObjectName("muted")
+        self.ollama_status_label.setWordWrap(True)
+        assistant_layout.addWidget(self.ollama_status_label)
+        content_layout.addWidget(assistant_panel)
+        content_layout.addStretch(1)
+
+        scroll.setWidget(content)
+        layout.addWidget(scroll, 1)
+        self.refresh_model_list()
         return page
+
+    def first_qwen_path(self) -> str:
+        for profile in self.model_profiles:
+            if profile.get("model_type") == Z_IMAGE and profile.get("text_encoder_path"):
+                return str(profile["text_encoder_path"])
+        return str(self.config.get("text_encoder_path", ""))
+
+    def refresh_model_list(self) -> None:
+        if not hasattr(self, "model_list"):
+            return
+        selected_id = self.selected_profile_id() if hasattr(self, "image_model_combo") else self.config.get("selected_image_model", "")
+        self.model_list.clear()
+        selected_row = 0
+        for index, profile in enumerate(self.model_profiles):
+            ready, _ = profile_ready(profile)
+            family = "Z-Image" if profile.get("model_type") == Z_IMAGE else "SD checkpoint"
+            status = self.t("model_ready") if ready else self.t("model_incomplete")
+            marker = " ✓" if ready else " !"
+            item = QListWidgetItem(f"{profile.get('name', 'Model')}  ·  {family}  ·  {status}{marker}")
+            item.setData(Qt.UserRole, profile.get("id"))
+            self.model_list.addItem(item)
+            if profile.get("id") == selected_id:
+                selected_row = index
+        if self.model_profiles:
+            self.model_list.setCurrentRow(selected_row)
+        self.update_model_details()
+
+    def update_model_details(self, _row: int = -1) -> None:
+        if not hasattr(self, "model_detail_label"):
+            return
+        profile = self.model_profile_from_list()
+        if not profile:
+            self.model_detail_label.setText(self.t("select_model"))
+            return
+        ready, errors = profile_ready(profile)
+        details = [
+            f"Model: {profile.get('name', '')}",
+            f"Main file: {profile.get('model_path', '') or 'Not selected'}",
+        ]
+        if profile.get("model_type") == Z_IMAGE:
+            details.append(f"Qwen: {profile.get('text_encoder_path', '') or 'Not selected'}")
+        details.append(f"VAE: {profile.get('vae_path', '') or 'Not selected / optional'}")
+        if errors:
+            details.append("Missing: " + "; ".join(errors))
+        self.model_detail_label.setText("\n".join(details))
+
+    def model_profile_from_list(self) -> dict[str, Any] | None:
+        if not hasattr(self, "model_list"):
+            return None
+        item = self.model_list.currentItem()
+        if not item:
+            return None
+        profile_id = item.data(Qt.UserRole)
+        return next((p for p in self.model_profiles if p.get("id") == profile_id), None)
+
+    def add_model_profile(self) -> None:
+        dialog = ModelProfileDialog(self.language, parent=self)
+        if dialog.exec() == QDialog.Accepted:
+            profile = dialog.get_profile()
+            if not profile.get("model_path"):
+                QMessageBox.warning(self, self.t("notice"), self.t("models_missing"))
+                return
+            self.model_profiles.append(profile)
+            save_model_profiles(self.config, self.model_profiles, profile["id"])
+            self.refresh_model_combo(profile["id"])
+            self.refresh_model_list()
+            self.refresh_model_status()
+
+    def edit_model_profile(self) -> None:
+        current = self.model_profile_from_list()
+        if not current:
+            QMessageBox.information(self, self.t("notice"), self.t("select_model"))
+            return
+        dialog = ModelProfileDialog(self.language, current, self)
+        if dialog.exec() == QDialog.Accepted:
+            updated = dialog.get_profile()
+            self.model_profiles = [updated if p.get("id") == current.get("id") else p for p in self.model_profiles]
+            save_model_profiles(self.config, self.model_profiles)
+            self.refresh_model_combo(updated["id"])
+            self.refresh_model_list()
+            self.refresh_model_status()
+
+    def remove_model_profile(self) -> None:
+        current = self.model_profile_from_list()
+        if not current:
+            QMessageBox.information(self, self.t("notice"), self.t("select_model"))
+            return
+        answer = QMessageBox.question(
+            self, self.t("remove_model"), self.t("confirm_remove_model"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            self.model_profiles = [p for p in self.model_profiles if p.get("id") != current.get("id")]
+            if not self.model_profiles:
+                fallback = make_profile("New Z-Image model", Z_IMAGE)
+                self.model_profiles.append(fallback)
+            new_default = self.model_profiles[0]["id"]
+            save_model_profiles(self.config, self.model_profiles, new_default)
+            self.refresh_model_combo(new_default)
+            self.refresh_model_list()
+            self.refresh_model_status()
+
+    def set_default_model(self) -> None:
+        profile = self.model_profile_from_list()
+        if not profile:
+            return
+        self.config.set("selected_image_model", profile["id"])
+        self.refresh_model_combo(profile["id"])
+        self.refresh_model_list()
+
+    def refresh_model_combo(self, selected_id: str | None = None) -> None:
+        if not hasattr(self, "image_model_combo"):
+            return
+        current = selected_id or str(self.config.get("selected_image_model", ""))
+        self.image_model_combo.blockSignals(True)
+        self.image_model_combo.clear()
+        for profile in self.model_profiles:
+            ready, _ = profile_ready(profile)
+            label = str(profile.get("name", "Model"))
+            if not ready:
+                label += "  (! setup)"
+            self.image_model_combo.addItem(label, profile.get("id"))
+        index = self.image_model_combo.findData(current)
+        if index < 0 and self.image_model_combo.count():
+            index = 0
+        self.image_model_combo.setCurrentIndex(index)
+        self.image_model_combo.blockSignals(False)
+        if self.image_model_combo.currentData():
+            self.config.set("selected_image_model", self.image_model_combo.currentData())
+        if hasattr(self, "steps_spin"):
+            self.on_image_model_changed(self.image_model_combo.currentIndex())
+
+    def selected_profile_id(self) -> str:
+        if hasattr(self, "image_model_combo") and self.image_model_combo.currentData():
+            return str(self.image_model_combo.currentData())
+        return str(self.config.get("selected_image_model", ""))
+
+    def selected_profile(self) -> dict[str, Any] | None:
+        profile_id = self.selected_profile_id()
+        return next((p for p in self.model_profiles if p.get("id") == profile_id), None)
+
+    def on_image_model_changed(self, index: int) -> None:
+        profile = self.selected_profile()
+        if not profile or not hasattr(self, "steps_spin"):
+            return
+        self.config.set("selected_image_model", profile.get("id"))
+        self.steps_spin.setValue(int(profile.get("steps", 8)))
+        self.cfg_spin.setValue(float(profile.get("cfg_scale", 1.0)))
+        default_size = (512, 512)
+        match = self.size_combo.findData(default_size)
+        if match >= 0:
+            self.size_combo.setCurrentIndex(match)
+        self.refresh_model_status()
+
+    def pick_ollama_qwen_file(self) -> None:
+        start = self.ollama_qwen_path_edit.text().strip()
+        if Path(start).is_file():
+            start = str(Path(start).parent)
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.t("browse"), start, "GGUF model (*.gguf);;All files (*.*)"
+        )
+        if path:
+            self.ollama_qwen_path_edit.setText(path)
+            self.config.set("ollama_qwen_path", path)
+
+    def import_qwen_to_ollama(self) -> None:
+        path = self.ollama_qwen_path_edit.text().strip()
+        name = self.ollama_model_edit.text().strip()
+        if not path or not Path(path).is_file():
+            QMessageBox.warning(self, self.t("notice"), "Select the existing Qwen GGUF file first.")
+            return
+        self.ollama_import_btn.setEnabled(False)
+        self.ollama_status_label.setText(self.t("enhancing_prompt"))
+        self.ollama_import_worker = OllamaImportWorker(path, name)
+        self.ollama_import_worker.succeeded.connect(self.on_ollama_imported)
+        self.ollama_import_worker.failed.connect(self.on_ollama_failed)
+        self.ollama_import_worker.start()
+
+    def on_ollama_imported(self, message: str) -> None:
+        self.ollama_import_btn.setEnabled(True)
+        self.ollama_status_label.setText(message)
+        QMessageBox.information(self, self.t("success"), self.t("ollama_import_done") + "\n" + message)
+
+    def on_ollama_failed(self, message: str) -> None:
+        self.ollama_import_btn.setEnabled(True)
+        self.ollama_status_label.setText(message)
+        QMessageBox.warning(self, self.t("error"), self.t("ollama_import_failed") + "\n" + message)
+
+    def test_ollama_connection(self) -> None:
+        self.ollama_test_btn.setEnabled(False)
+        self.ollama_status_label.setText("Checking local Ollama...")
+        self.ollama_test_worker = OllamaTestWorker(
+            self.ollama_url_edit.text().strip(), self.ollama_model_edit.text().strip()
+        )
+        self.ollama_test_worker.succeeded.connect(self.on_ollama_tested)
+        self.ollama_test_worker.failed.connect(self.on_ollama_failed_test)
+        self.ollama_test_worker.start()
+
+    def on_ollama_tested(self, message: str) -> None:
+        self.ollama_test_btn.setEnabled(True)
+        self.ollama_status_label.setText(message)
+        QMessageBox.information(self, self.t("success"), self.t("ollama_connection_ok") + "\n" + message)
+
+    def on_ollama_failed_test(self, message: str) -> None:
+        self.ollama_test_btn.setEnabled(True)
+        self.ollama_status_label.setText(message)
+        QMessageBox.warning(self, self.t("error"), message)
+
+    def enhance_prompt(self) -> None:
+        prompt = self.prompt_edit.toPlainText().strip()
+        if not prompt:
+            QMessageBox.information(self, self.t("notice"), self.t("prompt_required"))
+            return
+        url = self.ollama_url_edit.text().strip() if hasattr(self, "ollama_url_edit") else self.config.get("ollama_url", "http://127.0.0.1:11434")
+        model = self.ollama_model_edit.text().strip() if hasattr(self, "ollama_model_edit") else self.config.get("ollama_prompt_model", "local-image-helper")
+        if not model:
+            QMessageBox.warning(self, self.t("notice"), self.t("ollama_model_missing"))
+            return
+        self.enhance_prompt_btn.setEnabled(False)
+        self.progress_label.setText(self.t("enhancing_prompt"))
+        self.prompt_worker = PromptEnhancerWorker(url, model, prompt)
+        self.prompt_worker.succeeded.connect(self.on_prompt_enhanced)
+        self.prompt_worker.failed.connect(self.on_prompt_enhance_failed)
+        self.prompt_worker.start()
+
+    def on_prompt_enhanced(self, result: str) -> None:
+        self.enhance_prompt_btn.setEnabled(True)
+        self.progress_label.setText(self.t("status_idle"))
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(self.t("prompt_enhanced_title"))
+        dialog.setText(self.t("use_enhanced_prompt"))
+        dialog.setDetailedText(result)
+        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        dialog.setDefaultButton(QMessageBox.Yes)
+        if dialog.exec() == QMessageBox.Yes:
+            self.prompt_edit.setPlainText(result)
+
+    def on_prompt_enhance_failed(self, message: str) -> None:
+        self.enhance_prompt_btn.setEnabled(True)
+        self.progress_label.setText(self.t("status_error"))
+        QMessageBox.warning(self, self.t("error"), self.t("ollama_unavailable") + "\n" + message)
 
     def add_path_row(self, parent_layout: QVBoxLayout, label_key: str, config_key: str, file_filter: str) -> PathRow:
         parent_layout.addWidget(self.label(label_key, "section"))
