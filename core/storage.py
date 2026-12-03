@@ -29,7 +29,7 @@ class HistoryStore:
             if "model_id" not in columns:
                 con.execute("ALTER TABLE generations ADD COLUMN model_id TEXT NOT NULL DEFAULT ''")
             if "model_name" not in columns:
-                con.execute("ALTER TABLE generations ADD COLUMN model_name TEXT NOT NULL DEFAULT '')
+                con.execute("ALTER TABLE generations ADD COLUMN model_name TEXT NOT NULL DEFAULT ''")
 
     def add(self, image_path: str, prompt: str, negative_prompt: str,
             width: int, height: int, seed: int,
