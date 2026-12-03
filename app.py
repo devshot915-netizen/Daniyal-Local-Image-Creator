@@ -348,7 +348,8 @@ class ImageCard(QFrame):
         prompt.setMaximumHeight(45)
         prompt.setStyleSheet("color:#d9deea;font-weight:600;")
         layout.addWidget(prompt)
-        meta = QLabel(f'{record.get("width", 0)} × {record.get("height", 0)}  •  Seed {record.get("seed", -1)}')
+        model_label = record.get("model_name", "") or "Unknown model"
+        meta = QLabel(f'{record.get("width", 0)} × {record.get("height", 0)}  •  Seed {record.get("seed", -1)}\n{model_label}')
         meta.setObjectName("muted")
         layout.addWidget(meta)
         buttons = QHBoxLayout()
@@ -1200,7 +1201,10 @@ class MainWindow(QMainWindow):
         options: GenerationOptions = self.current_job["options"]
         args = build_command(options)
         engine_path = self.current_job["engine"]
-        self.log_view.appendPlainText("\n> " + Path(engine_path).name + " " + " ".join(args))
+        self.log_view.appendPlainText(
+            "\n> [" + str(self.current_job.get("model_name", "Image model")) + "] "
+            + Path(engine_path).name + " " + " ".join(args)
+        )
         # Keep Generate enabled while processing so the user can queue another prompt.
         self.generate_btn.setEnabled(True)
         self.stop_btn.setEnabled(True)
@@ -1231,8 +1235,11 @@ class MainWindow(QMainWindow):
             if self.stop_requested:
                 self.progress_label.setText(self.t("status_idle"))
             elif exit_code == 0 and output.is_file() and output.stat().st_size > 0:
-                self.history.add(str(output), options.prompt, options.negative_prompt,
-                                 options.width, options.height, options.seed)
+                self.history.add(
+                    str(output), options.prompt, options.negative_prompt,
+                    options.width, options.height, options.seed,
+                    str(job.get("model_id", "")), str(job.get("model_name", "")),
+                )
                 self.show_preview(output)
                 self.progress_label.setText(self.t("status_done"))
                 self.log_view.appendPlainText(self.t("generation_done"))
