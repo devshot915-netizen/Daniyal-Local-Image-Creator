@@ -42,6 +42,7 @@ class EngineCommandTests(unittest.TestCase):
         self.assertIn("a small red fox", command)
         self.assertIn("blurry", command)
         self.assertIn("--offload-to-cpu", command)
+        self.assertIn("--clip-on-cpu", command)
         self.assertIn("--vae-tiling", command)
         self.assertIn("--flash-attn", command)
         self.assertIn("off,diffusion=on", command)
@@ -64,6 +65,7 @@ class EngineCommandTests(unittest.TestCase):
         self.assertNotIn("--diffusion-model", command)
         self.assertIn("--sampling-method", command)
         self.assertIn("euler_a", command)
+        self.assertNotIn("--clip-on-cpu", command)
 
     def test_rejects_non_multiple_of_16_dimensions_for_z_image(self):
         invalid = GenerationOptions(**{**self.options.__dict__, "width": 513})
