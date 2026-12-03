@@ -523,6 +523,7 @@ class MainWindow(QMainWindow):
         model_row.addWidget(self.label("model_select", "muted"))
         self.image_model_combo = QComboBox()
         self.image_model_combo.setMinimumHeight(38)
+        self.image_model_combo.currentIndexChanged.connect(self.on_image_model_changed)
         model_row.addWidget(self.image_model_combo, 1)
         left_layout.addLayout(model_row)
 
@@ -758,6 +759,7 @@ class MainWindow(QMainWindow):
 
         scroll.setWidget(content)
         layout.addWidget(scroll, 1)
+        self.refresh_model_combo()
         self.refresh_model_list()
         return page
 
@@ -1101,20 +1103,31 @@ class MainWindow(QMainWindow):
     def refresh_model_status(self) -> None:
         if not hasattr(self, "engine_row"):
             return
-        required = [self.engine_row.value(), self.diffusion_row.value(), self.text_encoder_row.value(), self.vae_row.value()]
-        ready = all(Path(path).is_file() for path in required)
+        engine_ready = bool(self.engine_row.value()) and Path(self.engine_row.value()).is_file()
+        profile = self.selected_profile() if hasattr(self, "image_model_combo") else None
+        model_ready = False
+        missing: list[str] = []
+        if profile:
+            model_ready, missing = profile_ready(profile)
+        ready = engine_ready and model_ready
         if hasattr(self, "status_label"):
             self.status_label.setText(self.t("ready") if ready else self.t("not_ready"))
-            self.status_label.setStyleSheet("background:#21362e;color:#80dfb1;border-radius:10px;padding:6px 11px;" if ready else "background:#45351f;color:#f4c77c;border-radius:10px;padding:6px 11px;")
-        if hasattr(self, "model_status_label"):
-            self.model_status_label.setText(self.t("models_ok") if ready else self.t("models_missing"))
-            self.model_status_label.setStyleSheet("color:#81d9ae;" if ready else "color:#e5b66d;")
+            self.status_label.setStyleSheet(
+                "background:#21362e;color:#80dfb1;border-radius:10px;padding:6px 11px;"
+                if ready else
+                "background:#45351f;color:#f4c77c;border-radius:10px;padding:6px 11px;"
+            )
+        if hasattr(self, "model_detail_label"):
+            self.update_model_details()
 
     def selected_size(self) -> tuple[int, int]:
         size = self.size_combo.currentData()
         return size if size else (512, 512)
 
     def create_job(self) -> dict[str, Any]:
+        profile = self.selected_profile()
+        if not profile:
+            raise ValueError(self.t("select_model"))
         width, height = self.selected_size()
         seed_text = self.seed_edit.text().strip()
         try:
@@ -1125,15 +1138,32 @@ class MainWindow(QMainWindow):
         output_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         output_path = output_dir / f"image_{stamp}.png"
+        is_z_image = profile.get("model_type") == Z_IMAGE
         options = GenerationOptions(
-            prompt=self.prompt_edit.toPlainText(), negative_prompt=self.negative_edit.toPlainText(),
-            diffusion_model=self.diffusion_row.value(), text_encoder=self.text_encoder_row.value(),
-            vae=self.vae_row.value(), output_path=str(output_path), width=width, height=height,
-            steps=self.steps_spin.value(), cfg_scale=self.cfg_spin.value(), seed=seed,
-            offload_to_cpu=self.offload_check.isChecked(), flash_attention=self.flash_check.isChecked(),
+            prompt=self.prompt_edit.toPlainText(),
+            negative_prompt=self.negative_edit.toPlainText(),
+            diffusion_model=str(profile.get("model_path", "")) if is_z_image else "",
+            text_encoder=str(profile.get("text_encoder_path", "")) if is_z_image else "",
+            vae=str(profile.get("vae_path", "")),
+            output_path=str(output_path),
+            width=width,
+            height=height,
+            steps=self.steps_spin.value(),
+            cfg_scale=self.cfg_spin.value(),
+            seed=seed,
+            offload_to_cpu=self.offload_check.isChecked(),
+            flash_attention=self.flash_check.isChecked(),
             vae_tiling=self.tiling_check.isChecked(),
+            model_type=str(profile.get("model_type", Z_IMAGE)),
+            checkpoint_path=str(profile.get("model_path", "")) if not is_z_image else "",
+            sampling_method=str(profile.get("sampling_method", "euler")),
         )
-        return {"options": options, "engine": self.engine_row.value()}
+        return {
+            "options": options,
+            "engine": self.engine_row.value(),
+            "model_id": profile.get("id"),
+            "model_name": profile.get("name"),
+        }
 
     def enqueue_generation(self) -> None:
         job = self.create_job()
