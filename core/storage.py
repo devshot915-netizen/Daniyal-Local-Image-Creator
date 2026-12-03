@@ -23,15 +23,22 @@ class HistoryStore:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, image_path TEXT NOT NULL UNIQUE,
                 prompt TEXT NOT NULL, negative_prompt TEXT NOT NULL DEFAULT '',
                 width INTEGER NOT NULL, height INTEGER NOT NULL, seed INTEGER NOT NULL,
+                model_id TEXT NOT NULL DEFAULT '', model_name TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            columns = {row["name"] for row in con.execute("PRAGMA table_info(generations)").fetchall()}
+            if "model_id" not in columns:
+                con.execute("ALTER TABLE generations ADD COLUMN model_id TEXT NOT NULL DEFAULT ''")
+            if "model_name" not in columns:
+                con.execute("ALTER TABLE generations ADD COLUMN model_name TEXT NOT NULL DEFAULT '')
 
     def add(self, image_path: str, prompt: str, negative_prompt: str,
-            width: int, height: int, seed: int) -> None:
+            width: int, height: int, seed: int,
+            model_id: str = "", model_name: str = "") -> None:
         with self._connect() as con:
             con.execute("""INSERT OR REPLACE INTO generations
-                (image_path, prompt, negative_prompt, width, height, seed)
-                VALUES (?, ?, ?, ?, ?, ?)""",
-                (image_path, prompt, negative_prompt, width, height, seed))
+                (image_path, prompt, negative_prompt, width, height, seed, model_id, model_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (image_path, prompt, negative_prompt, width, height, seed, model_id, model_name))
 
     def list_recent(self, limit: int = 200) -> list[dict[str, Any]]:
         with self._connect() as con:
