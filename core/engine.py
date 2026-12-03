@@ -59,9 +59,14 @@ def build_command(options: GenerationOptions) -> list[str]:
     if options.offload_to_cpu:
         args.append("--offload-to-cpu")
     if options.flash_attention:
-        args.extend(["--flash-attn", "auto"])
+        # Supported compatibility flag for the diffusion model's Flash Attention.
+        # The newer --flash-attn option expects an explicit backend assignment,
+        # not the value "auto".
+        args.append("--diffusion-fa")
     if options.vae_tiling:
         args.append("--vae-tiling")
+    # Capture detailed engine diagnostics in the app's log panel.
+    args.append("-v")
     return args
 
 
