@@ -6,9 +6,10 @@ The app now supports a multi-model library, model selection on the Create page, 
 
 > The repository contains application code only. Model weights and engine binaries are not bundled.
 
-## v0.2.0 features
+## v0.2.1 features
 
 - Dark bilingual desktop UI with Persian RTL and English LTR.
+- Simplified model manager: four visible model slots by default, with an Add Model action for more.
 - Unlimited local image model profiles: add, edit, remove, and set a default.
 - Select the active image model directly on the Create page.
 - Z-Image Turbo profile with separate diffusion GGUF, Qwen text encoder, and VAE paths.
