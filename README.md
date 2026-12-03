@@ -1,81 +1,106 @@
 # Daniyal Local Image Creator
 
-A bilingual (Persian / English), local-first Windows desktop application for generating images with **Z-Image Turbo** through the upstream **stable-diffusion.cpp** engine.
+A bilingual (Persian / English), local-first Windows desktop application for image generation with **stable-diffusion.cpp**.
 
-> This repository contains the desktop UI and integration code. Model weights and the upstream engine executable are intentionally not bundled.
+The app now supports a multi-model library, model selection on the Create page, and an optional local Ollama prompt assistant.
 
-## What is included in v0.1.0
+> The repository contains application code only. Model weights and engine binaries are not bundled.
 
-- Clean dark desktop interface with Persian and English language switching.
-- Local file pickers for the diffusion GGUF, Qwen GGUF text encoder, VAE safetensors, and `sd-cli.exe` / `sd.exe`.
-- Z-Image command construction with prompt, negative prompt, resolution, steps, CFG scale, seed, CPU offload, Flash Attention, and VAE tiling.
-- Asynchronous generation using `QProcess`, so the UI remains responsive.
-- Generation queue, stop action, engine log, output folder, image preview, local gallery, and SQLite history.
-- Local settings stored under the user's application data folder.
+## v0.2.0 features
 
-## Required local assets
+- Dark bilingual desktop UI with Persian RTL and English LTR.
+- Unlimited local image model profiles: add, edit, remove, and set a default.
+- Select the active image model directly on the Create page.
+- Z-Image Turbo profile with separate diffusion GGUF, Qwen text encoder, and VAE paths.
+- Stable Diffusion 1.x / 2.x single-checkpoint profile with optional VAE override.
+- Model-specific CLI arguments and sampling defaults.
+- Local Qwen prompt enhancement through Ollama's HTTP API.
+- Import the existing local Qwen GGUF into Ollama from the app.
+- Per-image history records the model profile used.
+- Queue, stop generation, image preview, local gallery, and SQLite history.
+- All model weights remain outside GitHub.
 
-| Component | Suggested file |
-|---|---|
-| Diffusion model | `z_image_turbo-Q3_K.gguf` |
-| Text encoder | `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` |
-| VAE | `ae.safetensors` |
-| Engine | `sd-cli.exe` from a Windows stable-diffusion.cpp release |
+## Supported model profiles
 
-Keep these files on your own computer. Do not commit model weights or engine binaries to this Git repository. The app allows you to choose their actual locations, so they do not have to live inside the project folder.
+### Z-Image Turbo
 
-### Engine setup
+Required:
+- Diffusion model: **z_image_turbo-Q3_K.gguf**
+- Text encoder: **Qwen3-4B-Instruct-2507-Q4_K_M.gguf**
+- VAE: **ae.safetensors**
 
-1. Open the [official stable-diffusion.cpp releases](https://github.com/leejet/stable-diffusion.cpp/releases/latest).
-2. Download and extract a Windows x64 build. On NVIDIA systems, select a CUDA 12 x64 build when compatible with the installed NVIDIA driver. A CPU build is a fallback but will be considerably slower.
-3. In the app, open **Models & Engine** and select `sd-cli.exe` (or `sd.exe` for older builds).
-4. Select the three model files listed above and press **Check files**.
+### Stable Diffusion checkpoint
 
-The app currently targets the documented stable-diffusion.cpp Z-Image CLI interface. Because upstream CLI options can change, if generation reports an unknown argument, compare your engine version with the upstream Z-Image guide and update the app's command adapter accordingly.
+The app supports stable-diffusion.cpp single-file checkpoints for SD 1.x / 2.x using the -m / --model option. A VAE override is optional when the checkpoint already contains a matching VAE. Model files must match the selected architecture and checkpoint requirements.
 
-## Install on Windows
+The model library is not limited to four items. Add as many profiles as you need, provided the installed sd-cli.exe supports their architecture.
 
-Requirements: Windows 10/11, Python 3.10 or newer, and enough free RAM / disk for your models and generated images.
+Official compatibility references:
+- [stable-diffusion.cpp supported models](https://github.com/leejet/stable-diffusion.cpp/blob/master/README.md)
+- [SD 1.x / 2.x / SDXL single-file checkpoints](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/sd.md)
+- [Z-Image model components and CLI](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/models/z_image.md)
 
-1. Download this repository as a ZIP and extract it.
-2. Double-click `install.bat` once. It creates a local virtual environment and installs PySide6.
-3. Double-click `start.bat` to run the app.
-4. Configure the engine and model file paths in **Models & Engine**.
-5. Enter a prompt and press **Generate image**.
+## Local prompt assistant (optional)
 
-To build a Windows application folder with PyInstaller, run `build_exe.bat` after installation. The first release is distributed as source; a signed standalone installer is not included in this repository yet.
+The Prompt Assistant uses an Ollama model on this computer to rewrite a rough description into a clearer general-purpose, non-explicit image prompt.
 
-## Run from a terminal
+1. Install [Ollama for Windows](https://ollama.com/download/windows).
+2. Keep the existing Qwen GGUF from the Z-Image setup; do not download another copy.
+3. In the app, open **Models & Engine**.
+4. Confirm the Qwen GGUF path in **Prompt Assistant**.
+5. Choose a local Ollama model name, for example **local-image-helper**.
+6. Click **Import Qwen into Ollama**. Ollama must be installed and running.
+7. Click **Test Ollama connection**.
+8. Return to **Create** and click **Enhance prompt with AI**.
 
-```powershell
-py -3 -m venv .venv
-.venv\\Scripts\\activate
-python -m pip install -r requirements.txt
-python main.py
-```
+The assistant calls only the local Ollama API at http://127.0.0.1:11434 by default. It does not use a cloud model or transmit prompts to an external service.
 
-## Tests
+Official Ollama references:
+- [Ollama for Windows](https://ollama.com/download/windows)
+- [Importing GGUF models](https://github.com/ollama/ollama/blob/main/docs/import.mdx)
+- [Local API](https://github.com/ollama/ollama/blob/main/docs/api/introduction.mdx)
 
-```powershell
-python -m unittest discover -s tests -v
-```
+## Engine setup
+
+1. Download a Windows CUDA 12 build from the [official stable-diffusion.cpp releases](https://github.com/leejet/stable-diffusion.cpp/releases/latest).
+2. Extract it and keep the required CUDA runtime DLLs beside sd-cli.exe.
+3. Open **Models & Engine** and select sd-cli.exe.
+4. Add or edit a model profile and select its model component files.
+5. Return to **Create**, select the active image model, enter a prompt, and generate.
+
+The current engine CLI deprecates --diffusion-fa; this app uses the replacement syntax --flash-attn off,diffusion=on.
+
+## Windows install
+
+Requirements: Windows 10/11, Python 3.10+, and enough free RAM / disk for the model files and outputs.
+
+1. Download this repository ZIP from GitHub and extract it.
+2. Run install.bat once.
+3. Run start.bat.
+4. Configure the engine and model profiles in **Models & Engine**.
+
+To package a folder build with PyInstaller, run build_exe.bat after installation.
 
 ## Local storage
 
-- App settings: `%LOCALAPPDATA%\\DaniyalLocalImageCreator\\settings.json`
-- Generation history: `%LOCALAPPDATA%\\DaniyalLocalImageCreator\\history.sqlite3`
-- Generated images: by default `%USERPROFILE%\\Pictures\\LocalImageCreator`
+- Settings and model registry: %LOCALAPPDATA%/DaniyalLocalImageCreator/settings.json
+- Generation history: %LOCALAPPDATA%/DaniyalLocalImageCreator/history.sqlite3
+- Generated images: by default %USERPROFILE%/Pictures/LocalImageCreator
 
-All prompts and image-generation requests are sent only to the engine executable that you selected on your own computer. The app does not contain cloud API calls, analytics, accounts, or telemetry.
+Model files and generated images are not uploaded to GitHub. All core image generation uses the selected local engine.
 
 ## Hardware note
 
-Z-Image Turbo Q3 with CPU offload is a low-VRAM configuration, not a guarantee of fast generation. On a 4 GB GPU with 16 GB system RAM, start with 512×512 and the default 8 steps. Larger dimensions may require more time and memory or may fail depending on the exact GPU, driver, and engine build.
+On a GTX 1650-class 4 GB GPU with 16 GB RAM, begin with 512×512 and CPU offload enabled. SD 1.x checkpoints can use different step counts, CFG scales, and samplers than Z-Image. Actual speed and successful resolution depend on the exact model, driver, runtime build, and available system memory. SDXL and larger architectures are not recommended as the first additional model for this hardware.
 
-## Project status
+## Tests
 
-**v0.1.0 — first functional source release.** The command builder and validation tests pass. The GUI still needs a real Windows smoke test with the user's exact engine build and model files before a tested installer can be claimed.
+Run:
+
+    python -m unittest discover -s tests -v
+
+The tests cover model registry migration, profile validation, and command generation. A Windows GUI/GPU test is still required on the target PC after updating.
 
 ## License
 
-MIT for this repository's original code. The upstream engine and downloaded model files retain their own licenses and terms.
+MIT for this repository's original code. Upstream engines and model files retain their own licenses and terms.
