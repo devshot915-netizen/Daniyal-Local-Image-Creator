@@ -226,13 +226,14 @@ class OllamaImportWorker(QThread):
     succeeded = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, gguf_path: str, model_name: str):
+    def __init__(self, gguf_path: str, model_name: str, executable_path: str = ""):
         super().__init__()
         self.gguf_path = gguf_path
         self.model_name = model_name
+        self.executable_path = executable_path
 
     def run(self) -> None:
-        executable = find_ollama_executable()
+        executable = find_ollama_executable(self.executable_path)
         if not executable:
             self.failed.emit("Ollama executable was not found. Install Ollama for Windows first.")
             return
@@ -1168,7 +1169,9 @@ class MainWindow(QMainWindow):
             return
         self.ollama_import_btn.setEnabled(False)
         self.ollama_status_label.setText(self.t("enhancing_prompt"))
-        self.ollama_import_worker = OllamaImportWorker(path, name)
+        self.ollama_import_worker = OllamaImportWorker(
+            path, name, self.ollama_exe_path_edit.text().strip()
+        )
         self.ollama_import_worker.succeeded.connect(self.on_ollama_imported)
         self.ollama_import_worker.failed.connect(self.on_ollama_failed)
         self.ollama_import_worker.start()
