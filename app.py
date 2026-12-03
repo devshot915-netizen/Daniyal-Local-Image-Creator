@@ -33,7 +33,7 @@ from core.model_registry import (
     profile_ready, save_model_profiles,
 )
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 RELEASES_URL = "https://github.com/leejet/stable-diffusion.cpp/releases/latest"
 
 STYLESHEET = """
@@ -1163,10 +1163,19 @@ class MainWindow(QMainWindow):
         self.negative_edit.setPlaceholderText(self.t("negative_hint"))
         if hasattr(self, "log_toggle_btn"):
             self.log_toggle_btn.setText("⌄  " + self.t("logs"))
-        for row in (getattr(self, "engine_row", None), getattr(self, "diffusion_row", None),
-                    getattr(self, "text_encoder_row", None), getattr(self, "vae_row", None)):
+        if hasattr(self, "prompt_options_btn"):
+            self.prompt_options_btn.setText(self.t("more_prompt_options") + ("  ▴" if self.prompt_options_btn.isChecked() else "  ▾"))
+        if hasattr(self, "advanced_settings_btn"):
+            self.advanced_settings_btn.setText(self.t("advanced_settings") + ("  ▴" if self.advanced_settings_btn.isChecked() else "  ▾"))
+        if hasattr(self, "engine_toggle"):
+            self.engine_toggle.setText(self.t("engine_settings") + ("  ▴" if self.engine_toggle.isChecked() else "  ▾"))
+        if hasattr(self, "assistant_toggle"):
+            self.assistant_toggle.setText(self.t("prompt_assistant") + ("  ▴" if self.assistant_toggle.isChecked() else "  ▾"))
+        for row in (getattr(self, "engine_row", None),):
             if row is not None:
                 row.browse.setText(self.t("browse"))
+        if hasattr(self, "model_list"):
+            self.refresh_model_list()
         self.refresh_model_status()
         self.update_queue_label()
 
