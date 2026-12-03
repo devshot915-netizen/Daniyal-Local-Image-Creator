@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import urllib.error
+import urllib.request
 from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QProcess, QUrl, QSize
+from PySide6.QtCore import Qt, QProcess, QUrl, QSize, QThread, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
-    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -21,8 +28,12 @@ from core.config import ConfigStore, default_output_dir
 from core.engine import GenerationOptions, build_command, validate_generation
 from core.i18n import tr
 from core.storage import HistoryStore
+from core.model_registry import (
+    SD_CHECKPOINT, Z_IMAGE, make_profile, migrate_model_profiles,
+    profile_ready, save_model_profiles,
+)
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 RELEASES_URL = "https://github.com/leejet/stable-diffusion.cpp/releases/latest"
 
 STYLESHEET = """
@@ -59,6 +70,230 @@ QScrollBar:vertical { width: 9px; background: #121722; margin: 3px; }
 QScrollBar::handle:vertical { background: #3a455b; min-height: 25px; border-radius: 4px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
+
+
+def find_ollama_executable() -> str:
+    found = shutil.which("ollama")
+    if found:
+        return found
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Ollama" / "ollama.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return ""
+
+
+class ModelProfileDialog(QDialog):
+    def __init__(self, language: str, profile: dict[str, Any] | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.language = language
+        self.original = dict(profile or {})
+        self.setWindowTitle(tr("edit_model", language) if profile else tr("add_model", language))
+        self.setMinimumWidth(650)
+        form = QFormLayout(self)
+        self.name_edit = QLineEdit(str(self.original.get("name", "")))
+        form.addRow(tr("model_name", language), self.name_edit)
+
+        self.type_combo = QComboBox()
+        self.type_combo.addItem(tr("z_image_type", language), Z_IMAGE)
+        self.type_combo.addItem(tr("sd_checkpoint_type", language), SD_CHECKPOINT)
+        current_type = self.original.get("model_type", Z_IMAGE)
+        self.type_combo.setCurrentIndex(0 if current_type == Z_IMAGE else 1)
+        self.type_combo.currentIndexChanged.connect(self.update_type_fields)
+        form.addRow(tr("model_type", language), self.type_combo)
+
+        self.model_path_edit = QLineEdit(str(self.original.get("model_path", "")))
+        form.addRow(tr("checkpoint_file", language), self.file_row(
+            self.model_path_edit, "Model files (*.gguf *.safetensors *.sft *.ckpt *.pt *.pth);;All files (*.*)"
+        ))
+
+        self.encoder_label = QLabel(tr("text_encoder", language))
+        self.encoder_path_edit = QLineEdit(str(self.original.get("text_encoder_path", "")))
+        form.addRow(self.encoder_label, self.file_row(
+            self.encoder_path_edit, "GGUF model (*.gguf);;Safetensors (*.safetensors);;All files (*.*)"
+        ))
+
+        self.vae_label = QLabel(tr("vae", language))
+        self.vae_path_edit = QLineEdit(str(self.original.get("vae_path", "")))
+        form.addRow(self.vae_label, self.file_row(
+            self.vae_path_edit, "VAE (*.safetensors *.sft *.gguf);;All files (*.*)"
+        ))
+
+        self.note = QLabel(tr("model_type_hint", language))
+        self.note.setObjectName("muted")
+        self.note.setWordWrap(True)
+        form.addRow(self.note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self.update_type_fields()
+
+    def file_row(self, edit: QLineEdit, file_filter: str) -> QWidget:
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        browse = QPushButton(tr("browse", self.language))
+        browse.clicked.connect(lambda: self.pick_file(edit, file_filter))
+        row.addWidget(edit, 1)
+        row.addWidget(browse)
+        return holder
+
+    def pick_file(self, edit: QLineEdit, file_filter: str) -> None:
+        start = edit.text().strip()
+        if Path(start).is_file():
+            start = str(Path(start).parent)
+        path, _ = QFileDialog.getOpenFileName(self, tr("browse", self.language), start, file_filter)
+        if path:
+            edit.setText(path)
+
+    def update_type_fields(self) -> None:
+        is_z_image = self.type_combo.currentData() == Z_IMAGE
+        self.encoder_label.setVisible(is_z_image)
+        self.encoder_path_edit.parentWidget().setVisible(is_z_image)
+        self.vae_label.setVisible(is_z_image)
+        self.vae_path_edit.parentWidget().setVisible(True)
+        self.vae_label.setText(tr("vae", self.language) + ("" if is_z_image else " (optional)"))
+        self.note.setText(
+            "Z-Image requires a diffusion GGUF, Qwen text encoder, and matching VAE."
+            if is_z_image else
+            "SD 1.x/2.x uses one checkpoint file. A VAE override is optional when the checkpoint already includes one."
+        )
+
+    def get_profile(self) -> dict[str, Any]:
+        model_type = str(self.type_combo.currentData())
+        name = self.name_edit.text().strip()
+        profile = dict(self.original)
+        if not profile.get("id"):
+            profile = make_profile(name, model_type)
+        profile.update({
+            "name": name or "New model",
+            "model_type": model_type,
+            "model_path": self.model_path_edit.text().strip(),
+            "text_encoder_path": self.encoder_path_edit.text().strip() if model_type == Z_IMAGE else "",
+            "vae_path": self.vae_path_edit.text().strip(),
+        })
+        if model_type == SD_CHECKPOINT:
+            profile["steps"] = int(profile.get("steps", 20))
+            profile["cfg_scale"] = float(profile.get("cfg_scale", 7.0))
+            profile["sampling_method"] = str(profile.get("sampling_method", "euler_a"))
+        else:
+            profile["steps"] = int(profile.get("steps", 8))
+            profile["cfg_scale"] = float(profile.get("cfg_scale", 1.0))
+            profile["sampling_method"] = str(profile.get("sampling_method", "euler"))
+        return profile
+
+
+class PromptEnhancerWorker(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, base_url: str, model: str, prompt: str):
+        super().__init__()
+        self.base_url = base_url.rstrip("/")
+        self.model = model.strip()
+        self.prompt = prompt
+
+    def run(self) -> None:
+        system = (
+            "You are a professional prompt editor for general, non-explicit image generation. "
+            "Rewrite the user's idea into one clear, visually specific image prompt. "
+            "Preserve the subject, intent, setting, composition, and requested style. "
+            "Improve clarity, lighting, camera/framing, materials, and useful visual details only when relevant. "
+            "Do not add unrelated objects or change the subject. Do not add nudity or explicit sexual content. "
+            "Return only the improved prompt, without explanations, headings, quotes, or markdown."
+        )
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": self.prompt},
+            ],
+            "stream": False,
+            "options": {"temperature": 0.35},
+        }
+        try:
+            request = urllib.request.Request(
+                self.base_url + "/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=300) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            result = str(data.get("message", {}).get("content", "")).strip()
+            if not result:
+                raise RuntimeError("Ollama returned an empty response.")
+            self.succeeded.emit(result)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class OllamaImportWorker(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, gguf_path: str, model_name: str):
+        super().__init__()
+        self.gguf_path = gguf_path
+        self.model_name = model_name
+
+    def run(self) -> None:
+        executable = find_ollama_executable()
+        if not executable:
+            self.failed.emit("Ollama executable was not found. Install Ollama for Windows first.")
+            return
+        if not Path(self.gguf_path).is_file():
+            self.failed.emit("Select a valid Qwen GGUF file.")
+            return
+        safe_name = re.sub(r"[^a-zA-Z0-9._:-]", "-", self.model_name.strip()).strip("-")
+        if not safe_name:
+            self.failed.emit("Enter a valid Ollama model name.")
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="lic-ollama-") as temp_dir:
+                modelfile = Path(temp_dir) / "Modelfile"
+                quoted_path = json.dumps(str(Path(self.gguf_path).resolve()))
+                modelfile.write_text(f"FROM {quoted_path}\nPARAMETER temperature 0.35\n", encoding="utf-8")
+                result = subprocess.run(
+                    [executable, "create", safe_name, "-f", str(modelfile)],
+                    cwd=temp_dir, capture_output=True, text=True, timeout=3600, check=False,
+                )
+                output = (result.stdout or "") + "\n" + (result.stderr or "")
+                if result.returncode != 0:
+                    raise RuntimeError(output.strip() or f"ollama create exited with code {result.returncode}")
+            self.succeeded.emit(f"Model '{safe_name}' is ready in Ollama.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class OllamaTestWorker(QThread):
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, base_url: str, model: str):
+        super().__init__()
+        self.base_url = base_url.rstrip("/")
+        self.model = model.strip()
+
+    def run(self) -> None:
+        try:
+            request = urllib.request.Request(self.base_url + "/api/tags", method="GET")
+            with urllib.request.urlopen(request, timeout=10) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            models = [str(item.get("name", "")) for item in data.get("models", [])]
+            if self.model and self.model not in models:
+                raise RuntimeError(
+                    "Ollama is running, but the selected model was not found. Installed models: "
+                    + (", ".join(models) if models else "(none)")
+                )
+            self.succeeded.emit("Ollama connection is ready. Models: " + (", ".join(models) if models else "(none)"))
+        except Exception as exc:
+            self.failed.emit(str(exc))
 
 
 class PathRow(QWidget):
