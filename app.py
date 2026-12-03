@@ -439,6 +439,7 @@ class MainWindow(QMainWindow):
         row = PathRow(str(self.config.get(config_key, "")), file_filter)
         row.edit.setPlaceholderText("Choose a local file...")
         row.edit.textChanged.connect(lambda value, k=config_key: self.config.set(k, value))
+        row.edit.textChanged.connect(lambda _value: self.refresh_model_status())
         row.browse.setText(self.t("browse"))
         parent_layout.addWidget(row)
         return row
@@ -602,7 +603,8 @@ class MainWindow(QMainWindow):
         args = build_command(options)
         engine_path = self.current_job["engine"]
         self.log_view.appendPlainText("\n> " + Path(engine_path).name + " " + " ".join(args))
-        self.generate_btn.setEnabled(False)
+        # Keep Generate enabled while processing so the user can queue another prompt.
+        self.generate_btn.setEnabled(True)
         self.stop_btn.setEnabled(True)
         self.progress.setRange(0, 0)
         self.progress_label.setText(self.t("working"))
