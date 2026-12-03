@@ -41,6 +41,9 @@ class EngineCommandTests(unittest.TestCase):
         self.assertIn("blurry", command)
         self.assertIn("--offload-to-cpu", command)
         self.assertIn("--vae-tiling", command)
+        self.assertIn("--diffusion-fa", command)
+        self.assertNotIn("auto", command)
+        self.assertIn("-v", command)
 
     def test_rejects_non_multiple_of_16_dimensions(self):
         invalid = GenerationOptions(**{**self.options.__dict__, "width": 513})
