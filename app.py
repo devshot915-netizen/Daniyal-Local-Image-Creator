@@ -157,11 +157,11 @@ class ModelProfileDialog(QDialog):
         self.encoder_path_edit.parentWidget().setVisible(is_z_image)
         self.vae_label.setVisible(is_z_image)
         self.vae_path_edit.parentWidget().setVisible(True)
-        self.vae_label.setText(tr("vae", self.language) + ("" if is_z_image else " (optional)"))
+        self.vae_label.setText(tr("vae", self.language) + ("" if is_z_image else f" ({tr('optional', self.language)})"))
         self.note.setText(
-            "Z-Image requires a diffusion GGUF, Qwen text encoder, and matching VAE."
+            tr("z_image_model_note", self.language)
             if is_z_image else
-            "SD 1.x/2.x uses one checkpoint file. A VAE override is optional when the checkpoint already includes one."
+            tr("sd_checkpoint_model_note", self.language)
         )
 
     def get_profile(self) -> dict[str, Any]:
