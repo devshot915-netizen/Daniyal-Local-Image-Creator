@@ -1,4 +1,4 @@
-name: tests
+name: tests-and-package
 on:
   push:
   pull_request:
@@ -12,3 +12,20 @@ jobs:
           python-version: '3.11'
       - run: python -m compileall -q app.py core tests
       - run: python -m unittest discover -s tests -v
+      - name: Build source ZIP
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p dist
+          zip -r dist/Daniyal-Local-Image-Creator-v0.2.0.zip . \
+            -x ".git/*" ".venv/*" "dist/*" "__pycache__/*" "*/__pycache__/*" \
+               "*.gguf" "*.safetensors" "*.sft" "*.ckpt" "*.pt" "*.pth" \
+               "engine/*.exe" "engine/*.dll" "engine/*.zip" "engine/*.7z" \
+               "outputs/*" "gallery/*" "*.sqlite3" "settings.json"
+      - name: Upload source ZIP
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Daniyal-Local-Image-Creator-v0.2.0
+          path: dist/Daniyal-Local-Image-Creator-v0.2.0.zip
+          if-no-files-found: error
+          retention-days: 30
