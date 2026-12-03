@@ -286,7 +286,8 @@ class OllamaTestWorker(QThread):
             with urllib.request.urlopen(request, timeout=10) as response:
                 data = json.loads(response.read().decode("utf-8"))
             models = [str(item.get("name", "")) for item in data.get("models", [])]
-            if self.model and self.model not in models:
+            available = set(models)
+            if self.model and self.model not in available and f"{self.model}:latest" not in available:
                 raise RuntimeError(
                     "Ollama is running, but the selected model was not found. Installed models: "
                     + (", ".join(models) if models else "(none)")
