@@ -33,7 +33,8 @@ from core.model_registry import (
     profile_ready, save_model_profiles,
 )
 
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
+OLLAMA_CONTEXT_LENGTH = 4096
 RELEASES_URL = "https://github.com/leejet/stable-diffusion.cpp/releases/latest"
 
 STYLESHEET = """
@@ -192,11 +193,12 @@ class PromptEnhancerWorker(QThread):
     succeeded = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, base_url: str, model: str, prompt: str):
+    def __init__(self, base_url: str, model: str, prompt: str, context_length: int = OLLAMA_CONTEXT_LENGTH):
         super().__init__()
         self.base_url = base_url.rstrip("/")
         self.model = model.strip()
         self.prompt = prompt
+        self.context_length = max(1024, min(int(context_length), 8192))
 
     def run(self) -> None:
         system = (
@@ -214,7 +216,7 @@ class PromptEnhancerWorker(QThread):
                 {"role": "user", "content": self.prompt},
             ],
             "stream": False,
-            "options": {"temperature": 0.35},
+            "options": {"temperature": 0.35, "num_ctx": self.context_length},
         }
         try:
             request = urllib.request.Request(
@@ -293,11 +295,28 @@ class OllamaTestWorker(QThread):
                     "Ollama is running, but the selected model was not found. Installed models: "
                     + (", ".join(models) if models else "(none)")
                 )
-            self.succeeded.emit("Ollama connection is ready. Models: " + (", ".join(models) if models else "(none)"))
+            if not self.model:
+                raise RuntimeError("Enter an Ollama model name before testing.")
+            payload = {
+                "model": self.model,
+                "messages": [{"role": "user", "content": "Reply with exactly CONNECTION_OK"}],
+                "stream": False,
+                "options": {"num_ctx": OLLAMA_CONTEXT_LENGTH, "temperature": 0},
+            }
+            test_request = urllib.request.Request(
+                self.base_url + "/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(test_request, timeout=300) as response:
+                test_data = json.loads(response.read().decode("utf-8"))
+            reply = str(test_data.get("message", {}).get("content", "")).strip()
+            if not reply:
+                raise RuntimeError("Ollama responded, but the selected model returned an empty answer.")
+            self.succeeded.emit("Ollama model test passed. Reply: " + reply + " · Models: " + (", ".join(models) if models else "(none)"))
         except Exception as exc:
             self.failed.emit(str(exc))
-
-
 class PathRow(QWidget):
     def __init__(self, value: str, file_filter: str, parent: QWidget | None = None):
         super().__init__(parent)
@@ -1076,7 +1095,8 @@ class MainWindow(QMainWindow):
             return
         self.enhance_prompt_btn.setEnabled(False)
         self.progress_label.setText(self.t("enhancing_prompt"))
-        self.prompt_worker = PromptEnhancerWorker(url, model, prompt)
+        context_length = int(self.config.get("ollama_num_ctx", OLLAMA_CONTEXT_LENGTH))
+        self.prompt_worker = PromptEnhancerWorker(url, model, prompt, context_length)
         self.prompt_worker.succeeded.connect(self.on_prompt_enhanced)
         self.prompt_worker.failed.connect(self.on_prompt_enhance_failed)
         self.prompt_worker.start()
