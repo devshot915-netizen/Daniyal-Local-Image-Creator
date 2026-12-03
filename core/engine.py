@@ -21,6 +21,7 @@ class GenerationOptions:
     cfg_scale: float = 1.0
     seed: int = -1
     offload_to_cpu: bool = True
+    text_encoder_on_cpu: bool = True
     flash_attention: bool = True
     vae_tiling: bool = True
     model_type: str = Z_IMAGE
@@ -98,6 +99,9 @@ def build_command(options: GenerationOptions) -> list[str]:
         args.extend(["--sampling-method", options.sampling_method])
     if options.offload_to_cpu:
         args.append("--offload-to-cpu")
+    if options.model_type == Z_IMAGE and options.text_encoder_on_cpu:
+        # Keep Qwen text-encoder runtime off the GPU on low-VRAM devices.
+        args.append("--clip-on-cpu")
     if options.flash_attention:
         # The current upstream CLI deprecates --diffusion-fa in favor of this assignment.
         args.extend(["--flash-attn", "off,diffusion=on"])
