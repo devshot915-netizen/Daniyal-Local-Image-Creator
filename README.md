@@ -109,7 +109,7 @@ Model files and generated images are not uploaded to GitHub. All core image gene
 
 ## Hardware note
 
-On a GTX 1650-class 4 GB GPU with 16 GB RAM, begin with 512×512 and CPU offload enabled. SD 1.x checkpoints can use different step counts, CFG scales, and samplers than Z-Image. Actual speed and successful resolution depend on the exact model, driver, runtime build, and available system memory. SDXL and larger architectures are not recommended as the first additional model for this hardware.
+On a GTX 1650-class 4 GB GPU with 16 GB RAM, begin with 512×512, CPU weight offload, and the Z-Image text encoder on CPU to reserve VRAM for diffusion. Keep the 8-step Z-Image Turbo schedule and original model weights; do not lower resolution or steps just for speed. VAE tiling is off by default at 512×512 because overlapping tiles can add work and may affect output; enable it only if a VAE memory error requires it. Flash Attention is enabled for the diffusion module, but its speed effect depends on GPU architecture, driver, and model. SDXL and larger architectures are not recommended as the first additional model for this hardware.
 
 ## Tests
 
