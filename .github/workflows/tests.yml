@@ -16,7 +16,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           mkdir -p dist
-          zip -r dist/Daniyal-Local-Image-Creator-v0.2.2.zip . \
+          zip -r dist/Daniyal-Local-Image-Creator-v0.2.3.zip . \
             -x ".git/*" ".venv/*" "dist/*" "__pycache__/*" "*/__pycache__/*" \
                "*.gguf" "*.safetensors" "*.sft" "*.ckpt" "*.pt" "*.pth" \
                "engine/*.exe" "engine/*.dll" "engine/*.zip" "engine/*.7z" \
@@ -25,7 +25,7 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
-          name: Daniyal-Local-Image-Creator-v0.2.2
-          path: dist/Daniyal-Local-Image-Creator-v0.2.2.zip
+          name: Daniyal-Local-Image-Creator-v0.2.3
+          path: dist/Daniyal-Local-Image-Creator-v0.2.3.zip
           if-no-files-found: error
           retention-days: 30
