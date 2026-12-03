@@ -854,40 +854,53 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "model_list"):
             return
         selected_id = self.selected_profile_id() if hasattr(self, "image_model_combo") else self.config.get("selected_image_model", "")
+        self.model_list.blockSignals(True)
         self.model_list.clear()
         selected_row = 0
-        for index, profile in enumerate(self.model_profiles):
-            ready, _ = profile_ready(profile)
-            family = "Z-Image" if profile.get("model_type") == Z_IMAGE else "SD checkpoint"
-            status = self.t("model_ready") if ready else self.t("model_incomplete")
-            marker = " ✓" if ready else " !"
-            item = QListWidgetItem(f"{profile.get('name', 'Model')}  ·  {family}  ·  {status}{marker}")
-            item.setData(Qt.UserRole, profile.get("id"))
+
+        # Keep four simple slots visible by default; additional profiles append below.
+        visible_rows = max(4, len(self.model_profiles))
+        for index in range(visible_rows):
+            if index < len(self.model_profiles):
+                profile = self.model_profiles[index]
+                ready, _ = profile_ready(profile)
+                family = "Z-Image" if profile.get("model_type") == Z_IMAGE else "SD checkpoint"
+                status = self.t("model_ready") if ready else self.t("model_incomplete")
+                marker = " ✓" if ready else " !"
+                item = QListWidgetItem(f"{index + 1:02d}   {profile.get('name', 'Model')}   ·   {family}   ·   {status}{marker}")
+                item.setData(Qt.UserRole, profile.get("id"))
+                if profile.get("id") == selected_id:
+                    selected_row = index
+            else:
+                item = QListWidgetItem(f"{index + 1:02d}   +   {self.t('empty_model_slot')}")
+                item.setData(Qt.UserRole, None)
+                item.setForeground(Qt.gray)
             self.model_list.addItem(item)
-            if profile.get("id") == selected_id:
-                selected_row = index
-        if self.model_profiles:
-            self.model_list.setCurrentRow(selected_row)
+
+        self.model_list.setCurrentRow(selected_row)
+        self.model_list.blockSignals(False)
+        if hasattr(self, "model_count_label"):
+            self.model_count_label.setText(self.t("models_count").format(count=len(self.model_profiles)))
         self.update_model_details()
+        current = self.model_profile_from_list()
+        has_profile = current is not None
+        self.edit_model_btn.setEnabled(has_profile)
+        self.remove_model_btn.setEnabled(has_profile)
+        self.default_model_btn.setEnabled(has_profile)
 
     def update_model_details(self, _row: int = -1) -> None:
         if not hasattr(self, "model_detail_label"):
             return
         profile = self.model_profile_from_list()
         if not profile:
-            self.model_detail_label.setText(self.t("select_model"))
+            self.model_detail_label.setText(self.t("empty_slot_hint"))
             return
         ready, errors = profile_ready(profile)
-        details = [
-            f"Model: {profile.get('name', '')}",
-            f"Main file: {profile.get('model_path', '') or 'Not selected'}",
-        ]
-        if profile.get("model_type") == Z_IMAGE:
-            details.append(f"Qwen: {profile.get('text_encoder_path', '') or 'Not selected'}")
-        details.append(f"VAE: {profile.get('vae_path', '') or 'Not selected / optional'}")
+        default_marker = "  ·  " + self.t("default_model") if profile.get("id") == self.config.get("selected_image_model") else ""
+        summary = f"{profile.get('name', '')}  ·  {'Ready' if ready else 'Setup required'}{default_marker}"
         if errors:
-            details.append("Missing: " + "; ".join(errors))
-        self.model_detail_label.setText("\n".join(details))
+            summary += "  ·  " + "; ".join(errors)
+        self.model_detail_label.setText(summary)
 
     def model_profile_from_list(self) -> dict[str, Any] | None:
         if not hasattr(self, "model_list"):
