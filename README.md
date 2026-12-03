@@ -1,6 +1,6 @@
 # Daniyal Local Image Creator
 
-**Current app version: 0.2.2**
+**Current app version: 0.2.3**
 
 A bilingual (Persian / English), local-first Windows desktop application for image generation with **stable-diffusion.cpp**.
 
@@ -18,6 +18,7 @@ The app now supports a multi-model library, model selection on the Create page, 
 - Stable Diffusion 1.x / 2.x single-checkpoint profile with optional VAE override.
 - Model-specific CLI arguments and sampling defaults.
 - Local Qwen prompt enhancement through Ollama's HTTP API, with a conservative 4096-token context setting for lower-memory PCs.
+- Optional CPU execution for the Z-Image Qwen text encoder to reduce peak GPU memory use on 4 GB cards.
 - Import the existing local Qwen GGUF into Ollama from the app.
 - Per-image history records the model profile used.
 - Queue, stop generation, image preview, local gallery, and SQLite history.
