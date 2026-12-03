@@ -33,7 +33,7 @@ from core.model_registry import (
     profile_ready, save_model_profiles,
 )
 
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 OLLAMA_CONTEXT_LENGTH = 4096
 RELEASES_URL = "https://github.com/leejet/stable-diffusion.cpp/releases/latest"
 
@@ -633,7 +633,11 @@ class MainWindow(QMainWindow):
         self.tiling_check = QCheckBox()
         self.register_text(self.tiling_check, "tiling", "setText")
         self.tiling_check.setChecked(bool(self.config.get("vae_tiling", True)))
+        self.text_encoder_cpu_check = QCheckBox()
+        self.register_text(self.text_encoder_cpu_check, "text_encoder_cpu", "setText")
+        self.text_encoder_cpu_check.setChecked(bool(self.config.get("text_encoder_on_cpu", True)))
         advanced_layout.addWidget(self.offload_check)
+        advanced_layout.addWidget(self.text_encoder_cpu_check)
         advanced_layout.addWidget(self.flash_check)
         advanced_layout.addWidget(self.tiling_check)
         self.advanced_settings_panel.hide()
@@ -1298,6 +1302,7 @@ class MainWindow(QMainWindow):
             cfg_scale=self.cfg_spin.value(),
             seed=seed,
             offload_to_cpu=self.offload_check.isChecked(),
+            text_encoder_on_cpu=self.text_encoder_cpu_check.isChecked(),
             flash_attention=self.flash_check.isChecked(),
             vae_tiling=self.tiling_check.isChecked(),
             model_type=str(profile.get("model_type", Z_IMAGE)),
@@ -1322,7 +1327,8 @@ class MainWindow(QMainWindow):
         self.config.data.update({
             "width": options.width, "height": options.height, "steps": options.steps,
             "cfg_scale": options.cfg_scale, "seed": options.seed,
-            "offload_to_cpu": options.offload_to_cpu, "flash_attention": options.flash_attention,
+            "offload_to_cpu": options.offload_to_cpu, "text_encoder_on_cpu": options.text_encoder_on_cpu,
+            "flash_attention": options.flash_attention,
             "vae_tiling": options.vae_tiling,
         })
         self.config.save()
