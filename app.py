@@ -74,13 +74,36 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 
 def find_ollama_executable() -> str:
+    env_path = os.environ.get("OLLAMA_EXE", "").strip()
+    candidates: list[Path] = []
+    if env_path:
+        candidates.append(Path(env_path).expanduser())
+
+    # Support the portable ZIP layout: a shared "Ollama" folder beside the app
+    # or anywhere up to three parent folders above the app/runtime directory.
+    roots = [Path(__file__).resolve().parent, Path(sys.executable).resolve().parent, Path.cwd()]
+    seen: set[str] = set()
+    for root in roots:
+        for folder in (root, *list(root.parents)[:3]):
+            for name in ("Ollama", "ollama"):
+                candidate = folder / name / "ollama.exe"
+                key = str(candidate).casefold()
+                if key not in seen:
+                    candidates.append(candidate)
+                    seen.add(key)
+            candidate = folder / "ollama.exe"
+            key = str(candidate).casefold()
+            if key not in seen:
+                candidates.append(candidate)
+                seen.add(key)
+
     found = shutil.which("ollama")
     if found:
         return found
-    candidates = [
+    candidates.extend([
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
         Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Ollama" / "ollama.exe",
-    ]
+    ])
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
