@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QProcess, QUrl, QSize, QThread, Signal
+from PySide6.QtCore import Qt, QProcess, QUrl, QSize, QThread, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -71,43 +71,6 @@ QScrollBar:vertical { width: 9px; background: #121722; margin: 3px; }
 QScrollBar::handle:vertical { background: #3a455b; min-height: 25px; border-radius: 4px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 """
-
-
-def find_ollama_executable() -> str:
-    env_path = os.environ.get("OLLAMA_EXE", "").strip()
-    candidates: list[Path] = []
-    if env_path:
-        candidates.append(Path(env_path).expanduser())
-
-    # Support the portable ZIP layout: a shared "Ollama" folder beside the app
-    # or anywhere up to three parent folders above the app/runtime directory.
-    roots = [Path(__file__).resolve().parent, Path(sys.executable).resolve().parent, Path.cwd()]
-    seen: set[str] = set()
-    for root in roots:
-        for folder in (root, *list(root.parents)[:3]):
-            for name in ("Ollama", "ollama"):
-                candidate = folder / name / "ollama.exe"
-                key = str(candidate).casefold()
-                if key not in seen:
-                    candidates.append(candidate)
-                    seen.add(key)
-            candidate = folder / "ollama.exe"
-            key = str(candidate).casefold()
-            if key not in seen:
-                candidates.append(candidate)
-                seen.add(key)
-
-    found = shutil.which("ollama")
-    if found:
-        return found
-    candidates.extend([
-        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
-        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Ollama" / "ollama.exe",
-    ])
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return ""
 
 
 class ModelProfileDialog(QDialog):
@@ -632,7 +595,11 @@ class MainWindow(QMainWindow):
         self.flash_check.setChecked(bool(self.config.get("flash_attention", True)))
         self.tiling_check = QCheckBox()
         self.register_text(self.tiling_check, "tiling", "setText")
-        self.tiling_check.setChecked(bool(self.config.get("vae_tiling", True)))
+        if not bool(self.config.get("vae_tiling_user_set", False)):
+            # Full-frame VAE decoding is faster and avoids tile seams at the default 512px size.
+            self.config.set("vae_tiling", False)
+        self.tiling_check.setChecked(bool(self.config.get("vae_tiling", False)))
+        self.tiling_check.toggled.connect(self.on_vae_tiling_changed)
         self.text_encoder_cpu_check = QCheckBox()
         self.register_text(self.text_encoder_cpu_check, "text_encoder_cpu", "setText")
         self.text_encoder_cpu_check.setChecked(bool(self.config.get("text_encoder_on_cpu", True)))
@@ -829,6 +796,17 @@ class MainWindow(QMainWindow):
         self.ollama_url_edit = QLineEdit(str(self.config.get("ollama_url", "http://127.0.0.1:11434")))
         self.ollama_url_edit.textChanged.connect(lambda value: self.config.set("ollama_url", value.strip()))
         assistant_form.addRow(self.t("ollama_url"), self.ollama_url_edit)
+
+        ollama_exe_holder = QWidget()
+        ollama_exe_row = QHBoxLayout(ollama_exe_holder)
+        ollama_exe_row.setContentsMargins(0, 0, 0, 0)
+        self.ollama_exe_path_edit = QLineEdit(str(self.config.get("ollama_executable", "")))
+        self.ollama_exe_path_edit.textChanged.connect(lambda value: self.config.set("ollama_executable", value.strip()))
+        ollama_exe_browse = self.button("browse")
+        ollama_exe_browse.clicked.connect(self.pick_ollama_executable)
+        ollama_exe_row.addWidget(self.ollama_exe_path_edit, 1)
+        ollama_exe_row.addWidget(ollama_exe_browse)
+        assistant_form.addRow(self.t("ollama_executable"), ollama_exe_holder)
 
         self.ollama_model_edit = QLineEdit(str(self.config.get("ollama_prompt_model", "local-image-helper")))
         self.ollama_model_edit.textChanged.connect(lambda value: self.config.set("ollama_prompt_model", value.strip()))
@@ -1055,6 +1033,63 @@ class MainWindow(QMainWindow):
         if match >= 0:
             self.size_combo.setCurrentIndex(match)
         self.refresh_model_status()
+
+    def start_ollama_runtime(self) -> None:
+        base_url = str(self.config.get("ollama_url", "http://127.0.0.1:11434"))
+        executable = str(self.config.get("ollama_executable", ""))
+        self.ollama_runtime = OllamaRuntimeManager(base_url, executable)
+        try:
+            status = self.ollama_runtime.acquire()
+            if hasattr(self, "ollama_status_label"):
+                messages = {
+                    "started": self.t("ollama_starting_background"),
+                    "starting": self.t("ollama_starting_background"),
+                    "already-managed": self.t("ollama_background_ready"),
+                    "already-running": self.t("ollama_already_running"),
+                    "external-url": self.t("ollama_external_url"),
+                }
+                self.ollama_status_label.setText(messages.get(status, self.t("ollama_starting_background")))
+        except Exception as exc:
+            if hasattr(self, "ollama_status_label"):
+                self.ollama_status_label.setText(self.t("ollama_auto_start_failed") + "\\n" + str(exc))
+            return
+
+        self.ollama_start_checks = 0
+        self.ollama_status_timer = QTimer(self)
+        self.ollama_status_timer.setInterval(1000)
+        self.ollama_status_timer.timeout.connect(self.check_ollama_startup)
+        self.ollama_status_timer.start()
+        self.check_ollama_startup()
+
+    def check_ollama_startup(self) -> None:
+        if not self.ollama_runtime:
+            return
+        self.ollama_start_checks += 1
+        if self.ollama_runtime.is_available():
+            if hasattr(self, "ollama_status_label"):
+                self.ollama_status_label.setText(self.t("ollama_background_ready"))
+            if self.ollama_status_timer:
+                self.ollama_status_timer.stop()
+        elif self.ollama_start_checks >= 30:
+            if hasattr(self, "ollama_status_label"):
+                self.ollama_status_label.setText(self.t("ollama_auto_start_timeout"))
+            if self.ollama_status_timer:
+                self.ollama_status_timer.stop()
+
+    def pick_ollama_executable(self) -> None:
+        start = self.ollama_exe_path_edit.text().strip()
+        if Path(start).is_file():
+            start = str(Path(start).parent)
+        path, _ = QFileDialog.getOpenFileName(
+            self, self.t("browse"), start, "Ollama executable (ollama.exe);;All files (*.*)"
+        )
+        if path:
+            self.ollama_exe_path_edit.setText(path)
+            self.config.set("ollama_executable", path)
+
+    def on_vae_tiling_changed(self, enabled: bool) -> None:
+        self.config.set("vae_tiling", bool(enabled))
+        self.config.set("vae_tiling_user_set", True)
 
     def pick_ollama_qwen_file(self) -> None:
         start = self.ollama_qwen_path_edit.text().strip()
@@ -1511,6 +1546,13 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: Any) -> None:
         if self.process.state() != QProcess.NotRunning:
             self.process.kill()
+        if self.ollama_status_timer:
+            self.ollama_status_timer.stop()
+        if self.ollama_runtime:
+            try:
+                self.ollama_runtime.release()
+            except Exception:
+                pass
         super().closeEvent(event)
 
 
