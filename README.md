@@ -8,7 +8,7 @@ The app now supports a multi-model library, model selection on the Create page, 
 
 > The repository contains application code only. Model weights and engine binaries are not bundled.
 
-## v0.2.1 features
+## v0.2.2 features
 
 - Dark bilingual desktop UI with Persian RTL and English LTR.
 - Simplified model manager: four visible model slots by default, with an Add Model action for more.
