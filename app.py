@@ -257,7 +257,8 @@ class OllamaImportWorker(QThread):
         try:
             with tempfile.TemporaryDirectory(prefix="lic-ollama-") as temp_dir:
                 modelfile = Path(temp_dir) / "Modelfile"
-                quoted_path = json.dumps(str(Path(self.gguf_path).resolve()))
+                # Forward slashes avoid Windows backslash escaping in Ollama's Modelfile parser.
+                quoted_path = json.dumps(Path(self.gguf_path).resolve().as_posix())
                 modelfile.write_text(f"FROM {quoted_path}\nPARAMETER temperature 0.35\n", encoding="utf-8")
                 result = subprocess.run(
                     [executable, "create", safe_name, "-f", str(modelfile)],
