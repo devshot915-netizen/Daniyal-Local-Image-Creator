@@ -1046,63 +1046,6 @@ class MainWindow(QMainWindow):
         self.ollama_runtime = OllamaRuntimeManager(base_url, executable)
         try:
             status = self.ollama_runtime.acquire()
-            if hasattr(self, "ollama_status_label"):
-                messages = {
-                    "started": self.t("ollama_starting_background"),
-                    "starting": self.t("ollama_starting_background"),
-                    "already-managed": self.t("ollama_background_ready"),
-                    "already-running": self.t("ollama_already_running"),
-                    "external-url": self.t("ollama_external_url"),
-                }
-                self.ollama_status_label.setText(messages.get(status, self.t("ollama_starting_background")))
-        except Exception as exc:
-            if hasattr(self, "ollama_status_label"):
-                self.ollama_status_label.setText(self.t("ollama_auto_start_failed") + "\\n" + str(exc))
-            return
-
-        self.ollama_start_checks = 0
-        self.ollama_status_timer = QTimer(self)
-        self.ollama_status_timer.setInterval(1000)
-        self.ollama_status_timer.timeout.connect(self.check_ollama_startup)
-        self.ollama_status_timer.start()
-        self.check_ollama_startup()
-
-    def check_ollama_startup(self) -> None:
-        if not self.ollama_runtime:
-            return
-        self.ollama_start_checks += 1
-        if self.ollama_runtime.is_available():
-            if hasattr(self, "ollama_status_label"):
-                self.ollama_status_label.setText(self.t("ollama_background_ready"))
-            if self.ollama_status_timer:
-                self.ollama_status_timer.stop()
-        elif self.ollama_start_checks >= 30:
-            if hasattr(self, "ollama_status_label"):
-                self.ollama_status_label.setText(self.t("ollama_auto_start_timeout"))
-            if self.ollama_status_timer:
-                self.ollama_status_timer.stop()
-
-    def pick_ollama_executable(self) -> None:
-        start = self.ollama_exe_path_edit.text().strip()
-        if Path(start).is_file():
-            start = str(Path(start).parent)
-        path, _ = QFileDialog.getOpenFileName(
-            self, self.t("browse"), start, "Ollama executable (ollama.exe);;All files (*.*)"
-        )
-        if path:
-            self.ollama_exe_path_edit.setText(path)
-            self.config.set("ollama_executable", path)
-
-    def on_vae_tiling_changed(self, enabled: bool) -> None:
-        self.config.set("vae_tiling", bool(enabled))
-        self.config.set("vae_tiling_user_set", True)
-
-    def start_ollama_runtime(self) -> None:
-        base_url = str(self.config.get("ollama_url", "http://127.0.0.1:11434"))
-        executable = str(self.config.get("ollama_executable", ""))
-        self.ollama_runtime = OllamaRuntimeManager(base_url, executable)
-        try:
-            status = self.ollama_runtime.acquire()
             messages = {
                 "started": self.t("ollama_starting_background"),
                 "starting": self.t("ollama_starting_background"),
@@ -1112,7 +1055,7 @@ class MainWindow(QMainWindow):
             }
             self.ollama_status_label.setText(messages.get(status, self.t("ollama_starting_background")))
         except Exception as exc:
-            self.ollama_status_label.setText(self.t("ollama_auto_start_failed") + "\\n" + str(exc))
+            self.ollama_status_label.setText(self.t("ollama_auto_start_failed") + "\n" + str(exc))
             return
 
         self.ollama_start_checks = 0
