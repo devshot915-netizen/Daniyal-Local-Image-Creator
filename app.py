@@ -1,0 +1,770 @@
+from __future__ import annotations
+
+import os
+import re
+import sys
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Qt, QProcess, QUrl, QSize
+from PySide6.QtGui import QDesktopServices, QFont, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox,
+    QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from core.config import ConfigStore, default_output_dir
+from core.engine import GenerationOptions, build_command, validate_generation
+from core.i18n import tr
+from core.storage import HistoryStore
+
+APP_VERSION = "0.1.0"
+RELEASES_URL = "https://github.com/leejet/stable-diffusion.cpp/releases/latest"
+
+STYLESHEET = """
+QMainWindow, QWidget { background: #10131b; color: #e8eaf1; font-family: 'Segoe UI', 'Tahoma'; font-size: 10pt; }
+QFrame#sidebar { background: #151a25; border: 0; }
+QFrame#card, QFrame#panel { background: #191f2c; border: 1px solid #293142; border-radius: 14px; }
+QFrame#softPanel { background: #171d29; border: 1px solid #273143; border-radius: 12px; }
+QLabel#brand { font-size: 16pt; font-weight: 700; color: #f3f4f8; }
+QLabel#muted { color: #929bad; }
+QLabel#heading { font-size: 19pt; font-weight: 700; color: #f4f5f8; }
+QLabel#subheading { color: #9aa4b6; font-size: 9.5pt; }
+QLabel#section { font-size: 11pt; font-weight: 650; color: #e7e9ef; }
+QLabel#status { background: #21362e; color: #80dfb1; border-radius: 10px; padding: 6px 11px; font-weight: 600; }
+QPushButton { background: #252d3c; color: #e7eaf0; border: 1px solid #354057; border-radius: 9px; padding: 9px 13px; }
+QPushButton:hover { background: #303a4d; border-color: #66738e; }
+QPushButton:disabled { color: #657084; background: #1b202b; border-color: #262e3d; }
+QPushButton#primary { background: #8062dc; color: white; border: 1px solid #9278e5; font-weight: 700; padding: 12px 18px; }
+QPushButton#primary:hover { background: #9276e7; }
+QPushButton#danger { background: #552b38; border-color: #754052; color: #ffcfda; }
+QPushButton#nav { background: transparent; border: 0; color: #aeb7c8; text-align: left; padding: 12px 14px; }
+QPushButton#nav:hover { background: #202838; color: #f6f7fa; }
+QPushButton#nav[selected="true"] { background: #2a2440; color: #c9b9ff; border: 1px solid #4d3e73; }
+QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: #111722; border: 1px solid #303a4d; border-radius: 8px; padding: 9px; color: #edf0f7; selection-background-color: #8062dc; }
+QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid #8b70e5; }
+QTextEdit { padding: 11px; }
+QComboBox::drop-down { border: 0; width: 25px; }
+QCheckBox { color: #cbd1dd; spacing: 9px; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #536078; border-radius: 4px; background: #111722; }
+QCheckBox::indicator:checked { background: #8062dc; border-color: #9a84e7; }
+QProgressBar { background: #202737; border: 0; border-radius: 5px; height: 8px; text-align: center; }
+QProgressBar::chunk { background: #9478ed; border-radius: 5px; }
+QScrollArea { border: 0; background: transparent; }
+QScrollBar:vertical { width: 9px; background: #121722; margin: 3px; }
+QScrollBar::handle:vertical { background: #3a455b; min-height: 25px; border-radius: 4px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
+
+
+class PathRow(QWidget):
+    def __init__(self, value: str, file_filter: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.file_filter = file_filter
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(value)
+        self.edit.setMinimumHeight(40)
+        self.browse = QPushButton("Browse")
+        self.browse.setMinimumHeight(40)
+        self.browse.setFixedWidth(105)
+        self.browse.clicked.connect(self.pick)
+        layout.addWidget(self.edit, 1)
+        layout.addWidget(self.browse)
+
+    def pick(self) -> None:
+        start = self.edit.text().strip()
+        if Path(start).is_file():
+            start = str(Path(start).parent)
+        path, _ = QFileDialog.getOpenFileName(self, "Select file", start, self.file_filter)
+        if path:
+            self.edit.setText(path)
+
+    def value(self) -> str:
+        return self.edit.text().strip()
+
+
+class ImageCard(QFrame):
+    def __init__(self, record: dict[str, Any], language: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.record = record
+        self.setObjectName("card")
+        self.setMinimumWidth(210)
+        self.setMaximumWidth(260)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        preview = QLabel()
+        preview.setAlignment(Qt.AlignCenter)
+        preview.setFixedSize(220, 160)
+        preview.setStyleSheet("background:#10151e;border-radius:8px;color:#7e899d;")
+        pixmap = QPixmap(record["image_path"])
+        if not pixmap.isNull():
+            preview.setPixmap(pixmap.scaled(preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            preview.setText("Preview unavailable")
+        layout.addWidget(preview, alignment=Qt.AlignCenter)
+        prompt = QLabel(record.get("prompt", ""))
+        prompt.setWordWrap(True)
+        prompt.setMaximumHeight(45)
+        prompt.setStyleSheet("color:#d9deea;font-weight:600;")
+        layout.addWidget(prompt)
+        meta = QLabel(f'{record.get("width", 0)} × {record.get("height", 0)}  •  Seed {record.get("seed", -1)}')
+        meta.setObjectName("muted")
+        layout.addWidget(meta)
+        buttons = QHBoxLayout()
+        open_btn = QPushButton(tr("open_image", language))
+        open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(record["image_path"])))
+        buttons.addWidget(open_btn)
+        self.use_btn = QPushButton(tr("copy_prompt", language))
+        buttons.addWidget(self.use_btn)
+        self.delete_btn = QPushButton(tr("delete", language))
+        self.delete_btn.setObjectName("danger")
+        buttons.addWidget(self.delete_btn)
+        layout.addLayout(buttons)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.config = ConfigStore()
+        self.history = HistoryStore()
+        self.language = self.config.get("language", "fa")
+        self.queue: deque[dict[str, Any]] = deque()
+        self.current_job: dict[str, Any] | None = None
+        self.stop_requested = False
+        self.process = QProcess(self)
+        self.process.readyReadStandardOutput.connect(self.read_stdout)
+        self.process.readyReadStandardError.connect(self.read_stderr)
+        self.process.finished.connect(self.process_finished)
+        self.process.errorOccurred.connect(self.process_error)
+        self.text_refs: list[tuple[QWidget, str, str]] = []
+        self.nav_buttons: dict[str, QPushButton] = {}
+        self.current_page = 0
+        self.setWindowTitle(f"Local Image Creator · {APP_VERSION}")
+        self.setMinimumSize(1080, 700)
+        self.resize(1320, 820)
+        self.setStyleSheet(STYLESHEET)
+        self.build_ui()
+        self.refresh_model_status()
+        self.load_gallery()
+
+    def t(self, key: str) -> str:
+        return tr(key, self.language)
+
+    def register_text(self, widget: QWidget, key: str, method: str = "setText") -> QWidget:
+        self.text_refs.append((widget, key, method))
+        getattr(widget, method)(self.t(key))
+        return widget
+
+    def label(self, key: str, object_name: str | None = None) -> QLabel:
+        widget = QLabel()
+        if object_name:
+            widget.setObjectName(object_name)
+        return self.register_text(widget, key)  # type: ignore[return-value]
+
+    def button(self, key: str, object_name: str | None = None) -> QPushButton:
+        widget = QPushButton()
+        if object_name:
+            widget.setObjectName(object_name)
+        return self.register_text(widget, key)  # type: ignore[return-value]
+
+    def build_ui(self) -> None:
+        self.text_refs.clear()
+        root = QWidget()
+        root_layout = QHBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sidebar")
+        self.sidebar.setFixedWidth(218)
+        side = QVBoxLayout(self.sidebar)
+        side.setContentsMargins(17, 25, 17, 20)
+        side.setSpacing(9)
+        brand = QLabel("LIC")
+        brand.setObjectName("brand")
+        side.addWidget(brand)
+        tagline = self.label("tagline", "muted")
+        tagline.setWordWrap(True)
+        side.addWidget(tagline)
+        side.addSpacing(25)
+        side.addWidget(self.label("workspace", "muted"))
+        for index, key in enumerate(("create", "gallery", "models", "settings")):
+            btn = self.button(key, "nav")
+            btn.setProperty("page", index)
+            btn.clicked.connect(lambda checked=False, i=index: self.set_page(i))
+            self.nav_buttons[key] = btn
+            side.addWidget(btn)
+        side.addStretch(1)
+        privacy = QFrame()
+        privacy.setObjectName("softPanel")
+        privacy_layout = QVBoxLayout(privacy)
+        privacy_layout.setContentsMargins(12, 12, 12, 12)
+        privacy_layout.addWidget(self.label("privacy", "section"))
+        privacy_text = self.label("privacy_text", "muted")
+        privacy_text.setWordWrap(True)
+        privacy_layout.addWidget(privacy_text)
+        side.addWidget(privacy)
+        version = QLabel(f"v{APP_VERSION}")
+        version.setObjectName("muted")
+        side.addWidget(version)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(25, 20, 25, 22)
+        content_layout.setSpacing(17)
+        header = QHBoxLayout()
+        self.header_title = self.label("app_name", "section")
+        header.addWidget(self.header_title)
+        header.addStretch(1)
+        self.status_label = QLabel()
+        self.status_label.setObjectName("status")
+        header.addWidget(self.status_label)
+        self.language_btn = QPushButton("🌐 EN" if self.language == "fa" else "🌐 فارسی")
+        self.language_btn.clicked.connect(self.toggle_language)
+        header.addWidget(self.language_btn)
+        content_layout.addLayout(header)
+
+        self.stack = QStackedWidget()
+        self.create_page = self.build_create_page()
+        self.gallery_page = self.build_gallery_page()
+        self.models_page = self.build_models_page()
+        self.settings_page = self.build_settings_page()
+        for page in (self.create_page, self.gallery_page, self.models_page, self.settings_page):
+            self.stack.addWidget(page)
+        content_layout.addWidget(self.stack, 1)
+
+        root_layout.addWidget(self.sidebar)
+        root_layout.addWidget(content, 1)
+        self.setCentralWidget(root)
+        self.apply_language_direction()
+        self.set_page(self.current_page)
+        self.refresh_texts()
+
+    def build_create_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(self.label("create_title", "heading"))
+        layout.addWidget(self.label("create_subtitle", "subheading"))
+
+        columns = QHBoxLayout()
+        columns.setSpacing(15)
+        left = QFrame()
+        left.setObjectName("panel")
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(17, 16, 17, 16)
+        left_layout.setSpacing(9)
+        left_layout.addWidget(self.label("prompt", "section"))
+        self.prompt_edit = QPlainTextEdit()
+        self.prompt_edit.setPlaceholderText(self.t("prompt_hint"))
+        self.prompt_edit.setMinimumHeight(125)
+        self.prompt_edit.setMaximumHeight(170)
+        left_layout.addWidget(self.prompt_edit)
+        left_layout.addWidget(self.label("negative", "section"))
+        self.negative_edit = QPlainTextEdit()
+        self.negative_edit.setPlaceholderText(self.t("negative_hint"))
+        self.negative_edit.setMaximumHeight(78)
+        left_layout.addWidget(self.negative_edit)
+        left_layout.addSpacing(2)
+        left_layout.addWidget(self.label("generation_settings", "section"))
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(9)
+        grid.addWidget(self.label("size", "muted"), 0, 0)
+        self.size_combo = QComboBox()
+        self.size_combo.addItem("Square · 512 × 512", (512, 512))
+        self.size_combo.addItem("Portrait · 512 × 768", (512, 768))
+        self.size_combo.addItem("Landscape · 768 × 512", (768, 512))
+        self.size_combo.addItem("Portrait · 640 × 896", (640, 896))
+        self.size_combo.addItem("Landscape · 896 × 640", (896, 640))
+        grid.addWidget(self.size_combo, 0, 1)
+        grid.addWidget(self.label("steps", "muted"), 1, 0)
+        self.steps_spin = QSpinBox()
+        self.steps_spin.setRange(1, 100)
+        self.steps_spin.setValue(int(self.config.get("steps", 8)))
+        grid.addWidget(self.steps_spin, 1, 1)
+        grid.addWidget(self.label("guidance", "muted"), 2, 0)
+        self.cfg_spin = QDoubleSpinBox()
+        self.cfg_spin.setRange(0.1, 20.0)
+        self.cfg_spin.setSingleStep(0.1)
+        self.cfg_spin.setDecimals(1)
+        self.cfg_spin.setValue(float(self.config.get("cfg_scale", 1.0)))
+        grid.addWidget(self.cfg_spin, 2, 1)
+        grid.addWidget(self.label("seed", "muted"), 3, 0)
+        self.seed_edit = QLineEdit(str(self.config.get("seed", -1)))
+        grid.addWidget(self.seed_edit, 3, 1)
+        left_layout.addLayout(grid)
+        self.offload_check = QCheckBox()
+        self.register_text(self.offload_check, "offload", "setText")
+        self.offload_check.setChecked(bool(self.config.get("offload_to_cpu", True)))
+        self.flash_check = QCheckBox()
+        self.register_text(self.flash_check, "flash", "setText")
+        self.flash_check.setChecked(bool(self.config.get("flash_attention", True)))
+        self.tiling_check = QCheckBox()
+        self.register_text(self.tiling_check, "tiling", "setText")
+        self.tiling_check.setChecked(bool(self.config.get("vae_tiling", True)))
+        left_layout.addWidget(self.offload_check)
+        left_layout.addWidget(self.flash_check)
+        left_layout.addWidget(self.tiling_check)
+        actions = QHBoxLayout()
+        self.generate_btn = self.button("generate", "primary")
+        self.generate_btn.clicked.connect(self.enqueue_generation)
+        self.stop_btn = self.button("stop", "danger")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop_generation)
+        self.clear_btn = self.button("clear")
+        self.clear_btn.clicked.connect(lambda: (self.prompt_edit.clear(), self.negative_edit.clear()))
+        actions.addWidget(self.generate_btn, 2)
+        actions.addWidget(self.stop_btn)
+        actions.addWidget(self.clear_btn)
+        left_layout.addLayout(actions)
+
+        right = QFrame()
+        right.setObjectName("panel")
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(15, 15, 15, 15)
+        right_layout.setSpacing(10)
+        preview_header = QHBoxLayout()
+        preview_header.addWidget(self.label("preview", "section"))
+        preview_header.addStretch(1)
+        self.queue_label = QLabel("0")
+        self.queue_label.setObjectName("muted")
+        preview_header.addWidget(self.queue_label)
+        right_layout.addLayout(preview_header)
+        self.preview_label = QLabel(self.t("preview_hint"))
+        self.preview_label.setAlignment(Qt.AlignCenter)
+        self.preview_label.setWordWrap(True)
+        self.preview_label.setMinimumSize(360, 330)
+        self.preview_label.setStyleSheet("background:#10151f;border:1px dashed #3b465b;border-radius:12px;color:#78849a;padding:20px;")
+        right_layout.addWidget(self.preview_label, 1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        right_layout.addWidget(self.progress)
+        self.progress_label = QLabel(self.t("status_idle"))
+        self.progress_label.setObjectName("muted")
+        right_layout.addWidget(self.progress_label)
+        bottom = QHBoxLayout()
+        self.open_output_btn = self.button("open_output")
+        self.open_output_btn.clicked.connect(self.open_output_folder)
+        self.log_toggle_btn = QPushButton("⌄  " + self.t("logs"))
+        self.log_toggle_btn.clicked.connect(self.toggle_log)
+        bottom.addWidget(self.open_output_btn)
+        bottom.addStretch(1)
+        bottom.addWidget(self.log_toggle_btn)
+        right_layout.addLayout(bottom)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumHeight(120)
+        self.log_view.hide()
+        right_layout.addWidget(self.log_view)
+        columns.addWidget(left, 6)
+        columns.addWidget(right, 5)
+        layout.addLayout(columns, 1)
+        return page
+
+    def build_gallery_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        header = QHBoxLayout()
+        titles = QVBoxLayout()
+        titles.addWidget(self.label("gallery_title", "heading"))
+        titles.addWidget(self.label("gallery_subtitle", "subheading"))
+        header.addLayout(titles)
+        header.addStretch(1)
+        refresh = self.button("refresh")
+        refresh.clicked.connect(self.load_gallery)
+        header.addWidget(refresh)
+        layout.addLayout(header)
+        self.gallery_scroll = QScrollArea()
+        self.gallery_scroll.setWidgetResizable(True)
+        self.gallery_content = QWidget()
+        self.gallery_grid = QGridLayout(self.gallery_content)
+        self.gallery_grid.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.gallery_grid.setSpacing(13)
+        self.gallery_scroll.setWidget(self.gallery_content)
+        layout.addWidget(self.gallery_scroll, 1)
+        return page
+
+    def build_models_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        layout.addWidget(self.label("models_title", "heading"))
+        sub = self.label("models_subtitle", "subheading")
+        sub.setWordWrap(True)
+        layout.addWidget(sub)
+        panel = QFrame()
+        panel.setObjectName("panel")
+        form = QVBoxLayout(panel)
+        form.setContentsMargins(18, 18, 18, 18)
+        form.setSpacing(13)
+        self.engine_row = self.add_path_row(form, "engine", "engine_path", "Executables (*.exe);;All files (*.*)")
+        self.diffusion_row = self.add_path_row(form, "diffusion", "diffusion_path", "GGUF model (*.gguf);;All files (*.*)")
+        self.text_encoder_row = self.add_path_row(form, "text_encoder", "text_encoder_path", "GGUF model (*.gguf);;All files (*.*)")
+        self.vae_row = self.add_path_row(form, "vae", "vae_path", "Safetensors (*.safetensors *.sft);;All files (*.*)")
+        buttons = QHBoxLayout()
+        check_btn = self.button("check_models", "primary")
+        check_btn.clicked.connect(self.refresh_model_status)
+        download_btn = self.button("engine_download")
+        download_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
+        buttons.addWidget(check_btn)
+        buttons.addWidget(download_btn)
+        buttons.addStretch(1)
+        form.addLayout(buttons)
+        self.model_status_label = QLabel()
+        self.model_status_label.setWordWrap(True)
+        self.model_status_label.setObjectName("muted")
+        form.addWidget(self.model_status_label)
+        note = self.label("model_download_note", "muted")
+        note.setWordWrap(True)
+        form.addWidget(note)
+        layout.addWidget(panel)
+        layout.addStretch(1)
+        return page
+
+    def add_path_row(self, parent_layout: QVBoxLayout, label_key: str, config_key: str, file_filter: str) -> PathRow:
+        parent_layout.addWidget(self.label(label_key, "section"))
+        row = PathRow(str(self.config.get(config_key, "")), file_filter)
+        row.edit.setPlaceholderText("Choose a local file...")
+        row.edit.textChanged.connect(lambda value, k=config_key: self.config.set(k, value))
+        row.browse.setText(self.t("browse"))
+        parent_layout.addWidget(row)
+        return row
+
+    def build_settings_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.label("settings", "heading"))
+        panel = QFrame()
+        panel.setObjectName("panel")
+        form = QVBoxLayout(panel)
+        form.setContentsMargins(18, 18, 18, 18)
+        form.setSpacing(13)
+        form.addWidget(self.label("language", "section"))
+        self.language_combo = QComboBox()
+        self.language_combo.addItem("فارسی", "fa")
+        self.language_combo.addItem("English", "en")
+        self.language_combo.setCurrentIndex(0 if self.language == "fa" else 1)
+        self.language_combo.currentIndexChanged.connect(self.change_language)
+        form.addWidget(self.language_combo)
+        form.addWidget(self.label("output_folder", "section"))
+        output_row = QHBoxLayout()
+        self.output_edit = QLineEdit(str(self.config.get("output_dir", default_output_dir())))
+        self.output_edit.textChanged.connect(lambda value: self.config.set("output_dir", value))
+        output_browse = self.button("choose_folder")
+        output_browse.clicked.connect(self.pick_output_folder)
+        output_row.addWidget(self.output_edit, 1)
+        output_row.addWidget(output_browse)
+        form.addLayout(output_row)
+        form.addWidget(self.label("about", "section"))
+        about = self.label("about_text", "muted")
+        about.setWordWrap(True)
+        form.addWidget(about)
+        layout.addWidget(panel)
+        layout.addStretch(1)
+        return page
+
+    def set_page(self, index: int) -> None:
+        self.current_page = index
+        if hasattr(self, "stack"):
+            self.stack.setCurrentIndex(index)
+        keys = ("create", "gallery", "models", "settings")
+        for key, btn in self.nav_buttons.items():
+            btn.setProperty("selected", keys.index(key) == index)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def refresh_texts(self) -> None:
+        for widget, key, method in self.text_refs:
+            try:
+                getattr(widget, method)(self.t(key))
+            except RuntimeError:
+                continue
+        self.language_btn.setText("🌐 EN" if self.language == "fa" else "🌐 فارسی")
+        self.prompt_edit.setPlaceholderText(self.t("prompt_hint"))
+        self.negative_edit.setPlaceholderText(self.t("negative_hint"))
+        if hasattr(self, "log_toggle_btn"):
+            self.log_toggle_btn.setText("⌄  " + self.t("logs"))
+        for row in (getattr(self, "engine_row", None), getattr(self, "diffusion_row", None),
+                    getattr(self, "text_encoder_row", None), getattr(self, "vae_row", None)):
+            if row is not None:
+                row.browse.setText(self.t("browse"))
+        self.refresh_model_status()
+        self.update_queue_label()
+
+    def apply_language_direction(self) -> None:
+        direction = Qt.RightToLeft if self.language == "fa" else Qt.LeftToRight
+        self.setLayoutDirection(direction)
+        QApplication.instance().setLayoutDirection(direction)
+
+    def toggle_language(self) -> None:
+        self.language = "en" if self.language == "fa" else "fa"
+        self.config.set("language", self.language)
+        self.apply_language_direction()
+        self.language_combo.setCurrentIndex(0 if self.language == "fa" else 1)
+        self.refresh_texts()
+        self.load_gallery()
+
+    def change_language(self, index: int) -> None:
+        if not hasattr(self, "language_combo"):
+            return
+        value = self.language_combo.currentData()
+        if value and value != self.language:
+            self.language = value
+            self.config.set("language", value)
+            self.apply_language_direction()
+            self.refresh_texts()
+            self.load_gallery()
+
+    def refresh_model_status(self) -> None:
+        if not hasattr(self, "engine_row"):
+            return
+        required = [self.engine_row.value(), self.diffusion_row.value(), self.text_encoder_row.value(), self.vae_row.value()]
+        ready = all(Path(path).is_file() for path in required)
+        if hasattr(self, "status_label"):
+            self.status_label.setText(self.t("ready") if ready else self.t("not_ready"))
+            self.status_label.setStyleSheet("background:#21362e;color:#80dfb1;border-radius:10px;padding:6px 11px;" if ready else "background:#45351f;color:#f4c77c;border-radius:10px;padding:6px 11px;")
+        if hasattr(self, "model_status_label"):
+            self.model_status_label.setText(self.t("models_ok") if ready else self.t("models_missing"))
+            self.model_status_label.setStyleSheet("color:#81d9ae;" if ready else "color:#e5b66d;")
+
+    def selected_size(self) -> tuple[int, int]:
+        size = self.size_combo.currentData()
+        return size if size else (512, 512)
+
+    def create_job(self) -> dict[str, Any]:
+        width, height = self.selected_size()
+        seed_text = self.seed_edit.text().strip()
+        try:
+            seed = int(seed_text)
+        except ValueError:
+            seed = -1
+        output_dir = Path(self.output_edit.text().strip() or str(default_output_dir())).expanduser()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        output_path = output_dir / f"image_{stamp}.png"
+        options = GenerationOptions(
+            prompt=self.prompt_edit.toPlainText(), negative_prompt=self.negative_edit.toPlainText(),
+            diffusion_model=self.diffusion_row.value(), text_encoder=self.text_encoder_row.value(),
+            vae=self.vae_row.value(), output_path=str(output_path), width=width, height=height,
+            steps=self.steps_spin.value(), cfg_scale=self.cfg_spin.value(), seed=seed,
+            offload_to_cpu=self.offload_check.isChecked(), flash_attention=self.flash_check.isChecked(),
+            vae_tiling=self.tiling_check.isChecked(),
+        )
+        return {"options": options, "engine": self.engine_row.value()}
+
+    def enqueue_generation(self) -> None:
+        job = self.create_job()
+        options: GenerationOptions = job["options"]
+        errors = validate_generation(options, job["engine"])
+        if errors:
+            QMessageBox.warning(self, self.t("notice"), "\n".join(errors) + "\n\n" + self.t("warning_models"))
+            return
+        self.queue.append(job)
+        self.config.data.update({
+            "width": options.width, "height": options.height, "steps": options.steps,
+            "cfg_scale": options.cfg_scale, "seed": options.seed,
+            "offload_to_cpu": options.offload_to_cpu, "flash_attention": options.flash_attention,
+            "vae_tiling": options.vae_tiling,
+        })
+        self.config.save()
+        self.log_view.appendPlainText(self.t("queued_msg"))
+        self.update_queue_label()
+        if self.process.state() != QProcess.Running:
+            self.start_next_job()
+
+    def start_next_job(self) -> None:
+        if not self.queue:
+            self.current_job = None
+            self.generate_btn.setEnabled(True)
+            self.stop_btn.setEnabled(False)
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+            self.progress_label.setText(self.t("status_idle"))
+            self.update_queue_label()
+            return
+        self.current_job = self.queue.popleft()
+        self.stop_requested = False
+        options: GenerationOptions = self.current_job["options"]
+        args = build_command(options)
+        engine_path = self.current_job["engine"]
+        self.log_view.appendPlainText("\n> " + Path(engine_path).name + " " + " ".join(args))
+        self.generate_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.progress.setRange(0, 0)
+        self.progress_label.setText(self.t("working"))
+        self.preview_label.setText(self.t("working"))
+        self.process.setWorkingDirectory(str(Path(engine_path).parent))
+        self.process.start(engine_path, args)
+        self.update_queue_label()
+
+    def read_stdout(self) -> None:
+        data = bytes(self.process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        if data.strip():
+            self.log_view.appendPlainText(data.rstrip())
+
+    def read_stderr(self) -> None:
+        data = bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
+        if data.strip():
+            self.log_view.appendPlainText(data.rstrip())
+
+    def process_finished(self, exit_code: int, exit_status: QProcess.ExitStatus) -> None:
+        self.read_stdout()
+        self.read_stderr()
+        job = self.current_job
+        if job:
+            options: GenerationOptions = job["options"]
+            output = Path(options.output_path)
+            if self.stop_requested:
+                self.progress_label.setText(self.t("status_idle"))
+            elif exit_code == 0 and output.is_file() and output.stat().st_size > 0:
+                self.history.add(str(output), options.prompt, options.negative_prompt,
+                                 options.width, options.height, options.seed)
+                self.show_preview(output)
+                self.progress_label.setText(self.t("status_done"))
+                self.log_view.appendPlainText(self.t("generation_done"))
+                self.load_gallery()
+            else:
+                self.progress_label.setText(self.t("status_error"))
+                self.log_view.appendPlainText(self.t("generation_failed"))
+                QMessageBox.warning(self, self.t("error"), self.t("generation_failed"))
+        self.current_job = None
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100 if exit_code == 0 and not self.stop_requested else 0)
+        self.stop_btn.setEnabled(False)
+        self.generate_btn.setEnabled(True)
+        if self.queue:
+            self.start_next_job()
+        else:
+            self.update_queue_label()
+
+    def process_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.FailedToStart:
+            self.log_view.appendPlainText(self.t("engine_not_found"))
+            self.progress_label.setText(self.t("status_error"))
+            self.stop_btn.setEnabled(False)
+            self.generate_btn.setEnabled(True)
+            self.current_job = None
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+
+    def stop_generation(self) -> None:
+        self.queue.clear()
+        self.stop_requested = True
+        if self.process.state() != QProcess.NotRunning:
+            self.process.kill()
+        else:
+            self.current_job = None
+            self.stop_btn.setEnabled(False)
+            self.generate_btn.setEnabled(True)
+            self.progress.setRange(0, 100)
+            self.progress.setValue(0)
+        self.log_view.appendPlainText(self.t("stopped"))
+        self.update_queue_label()
+
+    def update_queue_label(self) -> None:
+        if hasattr(self, "queue_label"):
+            count = len(self.queue) + (1 if self.current_job else 0)
+            self.queue_label.setText(f"{self.t('queued')}: {count}")
+
+    def show_preview(self, path: Path) -> None:
+        pixmap = QPixmap(str(path))
+        if not pixmap.isNull():
+            self.preview_label.setPixmap(pixmap.scaled(self.preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.preview_label.setText("")
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if self.current_job is None and hasattr(self, "preview_label"):
+            recent = self.history.list_recent(1)
+            if recent:
+                pixmap = QPixmap(recent[0]["image_path"])
+                if not pixmap.isNull():
+                    self.preview_label.setPixmap(pixmap.scaled(self.preview_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def load_gallery(self) -> None:
+        if not hasattr(self, "gallery_grid"):
+            return
+        while self.gallery_grid.count():
+            item = self.gallery_grid.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        records = self.history.list_recent()
+        if not records:
+            empty = QLabel(self.t("empty_gallery"))
+            empty.setObjectName("muted")
+            empty.setAlignment(Qt.AlignCenter)
+            self.gallery_grid.addWidget(empty, 0, 0)
+            return
+        columns = 3
+        for index, record in enumerate(records):
+            card = ImageCard(record, self.language)
+            card.use_btn.clicked.connect(lambda checked=False, prompt=record.get("prompt", ""): self.use_prompt(prompt))
+            card.delete_btn.clicked.connect(lambda checked=False, item=record: self.delete_image(item))
+            self.gallery_grid.addWidget(card, index // columns, index % columns)
+
+    def use_prompt(self, prompt: str) -> None:
+        self.prompt_edit.setPlainText(prompt)
+        self.set_page(0)
+
+    def delete_image(self, record: dict[str, Any]) -> None:
+        answer = QMessageBox.question(
+            self, self.t("delete"), self.t("confirm_delete"),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            path = Path(record["image_path"])
+            self.history.delete(str(path))
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                QMessageBox.warning(self, self.t("error"), str(exc))
+            self.load_gallery()
+
+    def toggle_log(self) -> None:
+        self.log_view.setVisible(not self.log_view.isVisible())
+
+    def open_output_folder(self) -> None:
+        path = Path(self.output_edit.text().strip() or str(default_output_dir())).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def pick_output_folder(self) -> None:
+        start = self.output_edit.text().strip() or str(default_output_dir())
+        path = QFileDialog.getExistingDirectory(self, self.t("select_output"), start)
+        if path:
+            self.output_edit.setText(path)
+            self.config.set("output_dir", path)
+
+    def closeEvent(self, event: Any) -> None:
+        if self.process.state() != QProcess.NotRunning:
+            self.process.kill()
+        super().closeEvent(event)
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    app.setApplicationName("Daniyal Local Image Creator")
+    app.setOrganizationName("Daniyal")
+    app.setFont(QFont("Segoe UI", 10))
+    window = MainWindow()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
