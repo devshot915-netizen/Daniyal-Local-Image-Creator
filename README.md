@@ -1,5 +1,7 @@
 # Daniyal Local Image Creator
 
+**Current app version: 0.2.2**
+
 A bilingual (Persian / English), local-first Windows desktop application for image generation with **stable-diffusion.cpp**.
 
 The app now supports a multi-model library, model selection on the Create page, and an optional local Ollama prompt assistant.
@@ -15,7 +17,7 @@ The app now supports a multi-model library, model selection on the Create page, 
 - Z-Image Turbo profile with separate diffusion GGUF, Qwen text encoder, and VAE paths.
 - Stable Diffusion 1.x / 2.x single-checkpoint profile with optional VAE override.
 - Model-specific CLI arguments and sampling defaults.
-- Local Qwen prompt enhancement through Ollama's HTTP API.
+- Local Qwen prompt enhancement through Ollama's HTTP API, with a conservative 4096-token context setting for lower-memory PCs.
 - Import the existing local Qwen GGUF into Ollama from the app.
 - Per-image history records the model profile used.
 - Queue, stop generation, image preview, local gallery, and SQLite history.
@@ -45,16 +47,23 @@ Official compatibility references:
 
 The Prompt Assistant uses an Ollama model on this computer to rewrite a rough description into a clearer general-purpose, non-explicit image prompt.
 
-1. Install [Ollama for Windows](https://ollama.com/download/windows).
-2. Keep the existing Qwen GGUF from the Z-Image setup; do not download another copy.
-3. In the app, open **Models & Engine**.
-4. Confirm the Qwen GGUF path in **Prompt Assistant**.
-5. Choose a local Ollama model name, for example **local-image-helper**.
-6. Click **Import Qwen into Ollama**. Ollama must be installed and running.
-7. Click **Test Ollama connection**.
-8. Return to **Create** and click **Enhance prompt with AI**.
+You can use either the regular Windows installer or the standalone portable ZIP:
 
-The assistant calls only the local Ollama API at http://127.0.0.1:11434 by default. It does not use a cloud model or transmit prompts to an external service.
+- **Portable ZIP:** download the standard `ollama-windows-amd64.zip` from the [official Ollama releases](https://github.com/ollama/ollama/releases/latest) and extract it. Do not use the MLX ZIP for a standard NVIDIA Windows setup.
+- To run Ollama only while you need it, open PowerShell in the extracted folder and run:
+
+      .\ollama.exe serve
+
+  Keep that terminal open while using the app. Press `Ctrl+C` in that terminal to stop the server. This does not install Ollama as an always-running Windows background app.
+1. Keep the existing Qwen GGUF from the Z-Image setup; do not download another copy.
+2. In the app, open **Models & Engine** and expand **Prompt Assistant**.
+3. Confirm the local URL is **http://127.0.0.1:11434**.
+4. Set the model name to **local-image-helper** (or the exact name shown by `ollama list`).
+5. If the model is already listed in Ollama, skip **Import Qwen into Ollama**. Otherwise, the app can look for a portable `Ollama/ollama.exe` folder near the app, or use an installed Ollama CLI.
+6. Click **Test Ollama connection**. This performs a small real chat request using a 4096-token context, not just a server ping.
+7. Return to **Create** and click **Enhance prompt with AI**.
+
+The assistant calls only the local Ollama API at http://127.0.0.1:11434 by default. It does not use a cloud model or transmit prompts to an external service. Requests use a 4096-token context by default to avoid the oversized KV-cache allocation encountered on lower-memory PCs.
 
 Official Ollama references:
 - [Ollama for Windows](https://ollama.com/download/windows)
