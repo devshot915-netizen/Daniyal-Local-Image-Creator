@@ -1088,6 +1088,9 @@ class MainWindow(QMainWindow):
         if path:
             self.ollama_exe_path_edit.setText(path)
             self.config.set("ollama_executable", path)
+            if self.ollama_runtime and not self.ollama_runtime.is_available():
+                self.ollama_runtime.release()
+                self.start_ollama_runtime()
 
     def on_vae_tiling_changed(self, enabled: bool) -> None:
         self.config.set("vae_tiling", bool(enabled))
