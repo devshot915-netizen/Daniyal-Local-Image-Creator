@@ -19,6 +19,9 @@ The app now supports a multi-model library, model selection on the Create page, 
 - Model-specific CLI arguments and sampling defaults.
 - Local Qwen prompt enhancement through Ollama's HTTP API, with a conservative 4096-token context setting for lower-memory PCs.
 - Optional CPU execution for the Z-Image Qwen text encoder to reduce peak GPU memory use on 4 GB cards.
+- Automatically starts local Ollama in a hidden background process on app launch and stops it after the last Daniyal app closes, only when this app started it.
+- Shared process leases allow other Daniyal apps using the same runtime manager to keep Ollama alive until the last app closes.
+- VAE tiling is disabled by default for 512px generation to avoid overlapped tile work; it remains available as a manual low-memory option.
 - Automatically starts local Ollama in a hidden background process when the app opens and stops it after the last Daniyal client closes (only when the app started it).
 - Shared process leases allow Daniyal Image Creator and LORE Chat to use one Ollama server without closing it while the other app remains open.
 - VAE tiling is off by default for 512px generation to avoid overlapped tile work; it remains available as a manual low-memory option.
@@ -54,6 +57,7 @@ The Prompt Assistant uses an Ollama model on this computer to rewrite a rough de
 You can use either the regular Windows installer or the standalone portable ZIP:
 
 - **Portable ZIP:** download the standard `ollama-windows-amd64.zip` from the [official Ollama releases](https://github.com/ollama/ollama/releases/latest) and extract it. Do not use the MLX ZIP for a standard NVIDIA Windows setup.
+- Set the `ollama.exe` path once in **Models & Engine → Prompt Assistant**. The app launches Ollama silently when it opens and releases it after the last Daniyal app closes. If Ollama was already running outside the app, it is left alone rather than being terminated unexpectedly.
 - To run Ollama only while you need it, open PowerShell in the extracted folder and run:
 
       .\ollama.exe serve
