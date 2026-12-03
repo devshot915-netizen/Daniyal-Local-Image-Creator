@@ -32,7 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "language": "fa", "engine_path": "", "diffusion_path": "",
     "text_encoder_path": "", "vae_path": "", "output_dir": str(default_output_dir()),
     "width": 512, "height": 512, "steps": 8, "cfg_scale": 1.0, "seed": -1,
-    "offload_to_cpu": True, "flash_attention": True, "vae_tiling": True,
+    "offload_to_cpu": True, "flash_attention": True, "vae_tiling": False,
 }
 
 
